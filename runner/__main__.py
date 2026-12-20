@@ -8,6 +8,7 @@ import socket
 import tempfile
 import threading
 import webbrowser
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -39,6 +40,8 @@ class Source(BaseModel):
 
 def create_app(origin, key, *, home=None):
     session = Session()
+    previous_runs = deque(maxlen=19)
+    current = None
     library = Library(home)
     importing = asyncio.Lock()
     stopping = asyncio.Lock()
@@ -116,16 +119,40 @@ def create_app(origin, key, *, home=None):
 
     @app.post("/start")
     async def start(selection: Selection):
+        nonlocal current
         if stopping.locked():
             raise HTTPException(409, "Wait for the current run to stop.")
         robot = next((r for r in library.current["robots"] if r["path"] == selection.path), None)
         if not robot:
             raise HTTPException(400, "Reload the robot folder.")
         try:
-            return session.start(robot, selection.group, selection.task, selection.org, selection.workers,
-                                 jatt=selection.jatt)
+            previous = session.status()
+            state = session.start(robot, selection.group, selection.task, selection.org, selection.workers,
+                                  jatt=selection.jatt)
+            if current:
+                previous_runs.appendleft((*current, previous))
+            current = (session.console, robot["name"])
+            return state
         except (OSError, RuntimeError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    def runs():
+        if current:
+            yield (*current, session.status())
+        yield from previous_runs
+
+    @app.get("/runs")
+    async def history():
+        return [dict(robot=name, started=console.started, finished=console.finished,
+                     **{k: v for k, v in state.items() if k != "workers"})
+                for console, name, state in runs()]
+
+    @app.get("/runs/{run}")
+    async def run_log(run: str):
+        for console, _, _ in runs():
+            if console.id == run:
+                return console.after(0)
+        raise HTTPException(404, "This run is no longer available.")
 
     @app.get("/status")
     async def status():

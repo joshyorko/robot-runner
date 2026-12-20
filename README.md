@@ -78,6 +78,16 @@ current run available. Scroll up in **Console** to pause automatic scrolling.
   common credential formats, but arbitrary task output can contain sensitive
   data. Stopping a process cannot undo external actions.
 
+## Review recent runs
+
+Open **Activity** to search by robot or task and filter by status. Expand a row
+to read its retained console output. The latest run also links to its live
+console or pipeline overview.
+
+Runner keeps up to 20 runs in memory, with at most 512 lines per run. Closing
+the browser leaves the history available. Stopping Runner clears it. Output
+folders belong to the robot, so a later run can replace files at the same path.
+
 ## Optional Fetch Repos support
 
 Add a current [Fetch Repos Bot](https://github.com/joshyorko/fetch-repos-bot)
@@ -90,7 +100,11 @@ packs the reconciled result under the same run ID. Runner displays the capsule
 path after packaging succeeds. Check the repository counts for any failures.
 With the checkbox clear, Runner only runs the archive pipeline.
 
-Follow the steps in **Overview**. **Workers** shows each worker's current or
+Select a stage in **Overview** to open its full log. **Consumer** combines
+output from all workers. **JATT** opens the pipeline log. Use the back arrow
+to return to the diagram.
+
+**Workers** shows each worker's current or
 last repository and totals. **Show cards** adds a visual history of recent
 results. Use **Failures only** to isolate workers with errors. Select a worker
 to see its console, then use the back arrow to return. Switch from **Activity**

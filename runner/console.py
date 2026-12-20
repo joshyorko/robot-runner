@@ -18,6 +18,8 @@ _SECRET = re.compile(r"token|password|passwd|secret|api_?key|authorization|crede
 class Console:
     def __init__(self):
         self.id = uuid4().hex
+        self.started = time.time()
+        self.finished = None
         self.lines = deque(maxlen=LIMIT)
         self.lock = threading.Lock()
         self.closed = False
@@ -54,6 +56,8 @@ class Console:
             except OSError:
                 self.write("runner", b"Could not read further output.")
             finally:
+                self.observe = None
+                self.finished = time.time()
                 self.closed = True
 
         threading.Thread(target=drain, daemon=True).start()

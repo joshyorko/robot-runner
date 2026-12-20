@@ -159,6 +159,13 @@ function setBusy(value) {
   }
 }
 
+function outcome(s) {
+  if (s.active) return 'Running';
+  if (s.stopped) return 'Stopped';
+  if (s.failed || s.archive_error || s.jatt_error || s.code || (s.verdict && s.verdict !== 'success')) return 'Failed';
+  return 'Completed';
+}
+
 function status(s) {
   if (!s.title) return;
   if (s.active !== active) setBusy(s.active);
@@ -191,7 +198,7 @@ function status(s) {
     button.textContent = s.stopped ? 'Stopping…' : 'Stop run';
   }
   $('job').textContent = s.title;
-  const failed = s.failed || s.archive_error || (s.code != null && s.code !== 0) || (s.verdict && s.verdict !== 'success');
+  const failed = outcome(s) === 'Failed';
   $('state').className = active ? '' : s.stopped || failed ? 'bad' : 'good';
   $('state').textContent = active ? (s.stopped ? 'Stopping…' : 'Running') :
     s.stopped ? (s.verdict === 'incomplete' ? 'Stopped · incomplete' : 'Stopped') :
@@ -249,6 +256,12 @@ function renderOutputs(s, failed) {
 function flow(node, s) {
   const stages = [['producer','Producer','Find repos'], ['consumers','Consumer','Download'], ['reporter','Reporter','Verify']];
   if (s.jatt) stages.push(['jatt','JATT','Package']);
+  // Keep focused stage buttons mounted while the workers stream output.
+  const signature = [s.stage,s.active,s.jatt,s.verdict,s.stopped,s.capsule,s.archive_error,
+    s.jatt_error,s.counts?.failed,s.counts?.rejected,!!s.workers?.length].join('|');
+  if (node.dataset.signature === signature) return;
+  node.dataset.signature = signature;
+  const focused = node.contains(document.activeElement) ? document.activeElement.value : '';
   const current = stages.findIndex(([key]) => key === s.stage);
   const complete = ['success','completed_with_failures'].includes(s.verdict);
   const input = element('li', 'Inputs', 'end');
@@ -264,9 +277,21 @@ function flow(node, s) {
     const caption = failed ? 'Failed' : done ? 'Done' : s.stopped ? 'Stopped' :
       state === 'current' ? 'Running' : !s.stage ? 'Ready' : s.active ? 'Queued' : 'Incomplete';
     step.append(element('strong',label), element('small',action), element('span',caption));
+    if (s.stage) {
+      const button = element('button','','stage-log');
+      button.value = key === 'jatt' ? 'pipeline' : key;
+      button.title = 'Open ' + label + ' logs';
+      button.setAttribute('aria-label',label + ' · ' + caption + ' · View logs');
+      button.onclick = () => {
+        $('view').value = 'full';
+        navigate('terminal', {source:button.value});
+      };
+      step.append(button);
+    }
     return step;
   });
   node.replaceChildren(input,...cards,output);
+  if (focused) node.querySelector('button[value="' + focused + '"]')?.focus({preventScroll:true});
 }
 
 function workerView(s) {
@@ -372,7 +397,8 @@ function display(batch) {
   const fragment = document.createDocumentFragment();
   for (const line of batch) {
     const [seq, time, source, raw] = line;
-    if ($('source').value && source !== $('source').value) continue;
+    const selected = $('source').value;
+    if (selected === 'consumers' ? !/^worker-\d+$/.test(source) : selected && selected !== source) continue;
     const message = $('view').value === 'activity' ? activity(source, raw) : raw;
     if (!message || !message.toLowerCase().includes($('find').value.toLowerCase())) continue;
     const style = /\b(error|failed|exception|traceback)\b(?!["']?\s*[:=]\s*0\b)/i.test(message) ? 'fail' :
@@ -395,7 +421,7 @@ function filterLogs() {
   $('lines').replaceChildren();
   display(rows);
   const source = $('source').value;
-  $('clear-source').textContent = source + ' ×';
+  $('clear-source').textContent = $('source').selectedOptions[0]?.text + ' ×';
   $('clear-source').hidden = !source;
   $('source').hidden = !!source;
   for (const b of document.querySelectorAll('#workers button,#strip button'))
@@ -417,6 +443,7 @@ function update(packet) {
     cursor = 0;
     $('view').value = packet.state.stage ? 'activity' : 'full';
     $('source').replaceChildren(new Option('All sources', ''));
+    if (packet.state.stage) $('source').add(new Option('All workers', 'consumers'));
     if (page === 'terminal') selectSource(history.state?.source);
     $('find').value = '';
     follow(true);
@@ -442,6 +469,7 @@ function update(packet) {
     }
     if (following) display(batch);
   }
+  if (page === 'activity' && packet.final) loadRuns();
   $('connection').textContent = packet.final ? 'Run ended · up to 512 lines retained' : 'Live output';
 }
 
@@ -517,7 +545,81 @@ $('density').onclick = () => {
   density();
 };
 
-const pages = {library:'Robots', monitor:'Overview', 'worker-heading':'Workers', terminal:'Console'};
+function filterRuns() {
+  const query = $('run-search').value.trim().toLowerCase();
+  let matches = 0;
+  for (const row of $('runs').children) {
+    row.hidden = !row.dataset.search.includes(query) ||
+      (!!$('outcome').value && row.dataset.outcome !== $('outcome').value);
+    if (!row.hidden) matches++;
+  }
+  $('no-runs').hidden = matches > 0;
+  $('no-runs').textContent = $('runs').childElementCount ? 'No runs match these filters.' :
+    'Your runs will appear here. Choose a task in Robots to start.';
+}
+$('run-search').oninput = $('outcome').onchange = filterRuns;
+
+function elapsed(seconds) {
+  const n = Math.max(0, Math.round(seconds));
+  return n < 60 ? n + 's' : Math.floor(n/60) + 'm ' + n%60 + 's';
+}
+
+function runRow(s) {
+  const row = element('details');
+  const state = outcome(s);
+  row.dataset.outcome = state;
+  row.dataset.search = (s.robot + ' ' + s.title).toLowerCase();
+  const summary = element('summary','','run-row');
+  const title = element('strong',s.title);
+  if (s.stage) title.append(element('small',s.robot));
+  const when = new Date(s.started * 1000);
+  const started = element('time',when.toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}));
+  started.dateTime = when.toISOString();
+  const duration = element('span',s.finished ? elapsed(s.finished-s.started) : 'Live');
+  summary.append(title,element('span',state,'result'),started,duration);
+  const detail = element('div','','run-detail');
+  row.append(summary,detail);
+  if (s.run === currentRun) {
+    const open = element('button',s.stage ? 'Open overview →' : 'Open console →','jump');
+    open.onclick = () => navigate(s.stage ? 'monitor' : 'terminal');
+    detail.append(open);
+  }
+  if (s.counts) detail.append(element('b',s.counts.succeeded + ' archived · ' + s.counts.failed + ' failed'));
+  for (const path of [s.zip,s.capsule,s.path,s.output]) {
+    if (path) detail.append(element('code',path));
+  }
+  if (!s.active) {
+    const log = element('pre','Loading output…');
+    log.tabIndex = 0;
+    detail.append(log);
+    row.ontoggle = async () => {
+      if (!row.open) return;
+      row.ontoggle = null;
+      try {
+        const lines = await (await request('runs/' + s.run)).json();
+        log.textContent = lines.map(([,time,source,message]) => [time,source,message].join('  ')).join('\n') || 'No console output.';
+        log.scrollTop = log.scrollHeight;
+      } catch (e) { log.textContent = e.message; }
+    };
+  }
+  return row;
+}
+
+async function loadRuns() {
+  try {
+    const runs = await (await request('runs')).json();
+    const expanded = $('runs').querySelector('details[open]')?.dataset.id;
+    $('runs').replaceChildren(...runs.map(s => {
+      const row = runRow(s);
+      row.dataset.id = s.run;
+      row.open = s.run === expanded;
+      return row;
+    }));
+    filterRuns();
+  } catch (e) { error(e); }
+}
+
+const pages = {library:'Robots', activity:'Activity', monitor:'Overview', 'worker-heading':'Workers', terminal:'Console'};
 history.scrollRestoration = 'manual';
 if (!history.state?.page) history.replaceState({page:'library'}, '');
 
@@ -532,7 +634,8 @@ function navigate(next, {restore=false, source=''} = {}) {
   if (!Object.hasOwn(pages, next)) return;
   const link = document.querySelector('nav a[href="#' + next + '"]');
   if (link.hidden) return;
-  const sideways = !source && page !== 'library' && next !== 'library'
+  const workspace = ['library','activity'];
+  const sideways = !source && !workspace.includes(page) && !workspace.includes(next)
     && !history.state?.source && currentRun === history.state?.run;
   if (!restore && sideways) {
     history.replaceState({...history.state, page:next, source, scroll:0}, '');
@@ -546,15 +649,18 @@ function navigate(next, {restore=false, source=''} = {}) {
   for (const item of document.querySelectorAll('nav a')) item.removeAttribute('aria-current');
   link.setAttribute('aria-current','location');
   const from = history.state?.from;
-  $('back').hidden = !from || next === 'library' || from === next;
+  $('back').hidden = !from || workspace.includes(next) || from === next;
   $('back').textContent = '← ' + (pages[from] || 'Back');
   const library = page === 'library';
   const overview = page === 'monitor';
+  const browsing = workspace.includes(page);
+  $('activity').hidden = $('activity-heading').hidden = page !== 'activity';
+  if (page === 'activity') loadRuns();
   $('library-tools').hidden = !library || !$('empty').hidden;
   $('library').hidden = $('add').hidden = $('library-heading').hidden = !library;
-  $('monitor').hidden = $('job').hidden = $('state').hidden = library;
-  $('progress').hidden = library || overview;
-  $('running-name').hidden = !library;
+  $('monitor').hidden = $('job').hidden = $('state').hidden = browsing;
+  $('progress').hidden = browsing || overview;
+  $('running-name').hidden = !browsing;
   $('pool').hidden = page === 'terminal';
   $('overview').hidden = $('strip').hidden = $('recent').hidden = $('show-workers').hidden = !overview;
   $('workers').hidden = $('density').hidden = page !== 'worker-heading';
@@ -570,7 +676,7 @@ function navigate(next, {restore=false, source=''} = {}) {
 }
 window.onpopstate = event => {
   const state = event.state;
-  if (state?.run && state.run !== currentRun) history.replaceState({page:'library'}, '');
+  if (state?.run && state.run !== currentRun && state.page !== 'activity') history.replaceState({page:'library'}, '');
   navigate(history.state?.page || 'library', {restore:true});
 };
 $('back').onclick = () => history.back();
@@ -717,5 +823,6 @@ async function updateLibrary(path, message = '') {
   } catch (e) { error(e); }
 }
 $('refresh').onclick = () => updateLibrary('library');
+if (history.state?.page === 'activity') navigate('activity',{restore:true});
 request('library').then(res => res.json()).then(library).catch(error);
 watch();

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -192,6 +192,31 @@ class RunnerTests(unittest.TestCase):
                 final = client.get("/stream", params={"run": run, "after": 1}).json()
                 self.assertEqual([line[-1] for line in final["lines"]], ["second"])
                 self.assertEqual(len(client.get("/stream?run=old&after=999").json()["lines"]), 2)
+
+    def test_activity_is_bounded_private_and_keeps_previous_masked_output(self):
+        app = create_app("http://testserver", "test", home=self.root / "data")
+        with TestClient(app) as client, patch("runner.launch") as launch:
+            self.assertEqual(client.get("/runs").status_code, 403)
+            self.assertEqual(client.get("/runs/id").status_code, 403)
+            client.headers["X-Runner-Key"] = "test"
+            self.assertEqual(client.get("/runs").json(), [])
+            client.post("/library/add", json={"kind": "local", "source": str(self.robot)}).raise_for_status()
+            ids = []
+            for i in range(21):
+                launch.return_value = Mock()
+                launch.return_value.stdout = io.BytesIO(f"attempt {i}\npassword=hidden\n".encode())
+                launch.return_value.poll.return_value = i % 2
+                reply = client.post("/start", json={"path": str(self.robot), "task": "Run Task", "group": "tasks"})
+                ids.append(reply.json()["run"])
+                client.get("/stream").raise_for_status()
+            runs = client.get("/runs").json()
+            self.assertEqual([r["run"] for r in runs], ids[:0:-1])
+            self.assertEqual(runs[1]["code"], 1)
+            self.assertEqual(runs[1]["robot"], self.robot.name)
+            self.assertGreaterEqual(runs[1]["finished"], runs[1]["started"])
+            self.assertEqual(client.get("/runs/" + ids[0]).status_code, 404)
+            lines = client.get("/runs/" + ids[1]).json()
+            self.assertEqual([line[-1] for line in lines], ["attempt 1", "[REDACTED]"])
 
     def test_pipeline_reads_only_new_bytes_and_masks_split_values(self):
         run = SimpleNamespace(run_dir=self.root, finished=False)
