@@ -316,8 +316,9 @@ function showState(s) {
     outcome(s);
   $('monitor').classList.toggle('ended', !s.active);
   $('monitor').classList.toggle('preparing', s.active && !s.stage);
-  $('view').hidden = !s.stage;
+
   if (s.stage) workerView(s);
+  if (page !== 'terminal') logState();
   updateTabs();
   const when = new Date(s.started * 1000).toLocaleString(undefined,
     {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -452,7 +453,7 @@ function workerView(s) {
 }
 
 function activity(source, message) {
-  if (/^(?:Collecting task |={4,}|Log \(html\): |\w+ status: PASS$)/.test(message)) return '';
+  if (/^(?:Collecting task |={4,}|Log \(html\): |\w+ status: PASS$)/.test(message.trimStart())) return '';
   return source === 'pipeline' ? message.replace(/^==> \[[^\]]+\] /,'') : message;
 }
 
@@ -460,37 +461,89 @@ function workerSource(source) {
   return /^(worker|consumer)[-_ ]?\d+$/i.test(source);
 }
 
-function display(batch) {
-  const fragment = document.createDocumentFragment();
-  const selectedSource = $('source').value;
-  const condensed = $('view').value === 'activity';
-  const query = $('find').value.toLowerCase();
-  for (const line of batch) {
-    const [seq, time, source, raw] = line;
-    if (selectedSource === '@workers' ? !workerSource(source) : selectedSource && selectedSource !== source) continue;
-    const message = condensed ? activity(source, raw) : raw;
-    if (!message || !message.toLowerCase().includes(query)) continue;
-    const style = /\b(error|failed|exception|traceback)\b(?!["']?\s*[:=]\s*0\b)/i.test(message) ? 'fail' :
-      /\bwarn(ing)?\b/i.test(message) ? 'warn' : /\b(ok|success|passed|completed)\b/i.test(message) ? 'pass' : '';
-    const row = element('div', '', 'line ' + style);
-    row.dataset.seq = seq;
-    const prefix = '[' + source + '] ';
-    row.append(element('time', time), element('span', source),
-      element('div', message.startsWith(prefix) ? message.slice(prefix.length) : message));
-    fragment.append(row);
+function timeline() {
+  const mode = $('view').value;
+  const source = $('source').value;
+  const query = $('find').value.trim().toLowerCase();
+  const list = [];
+  const include = (id, time, scope, message, style, repeat = 1, meta = '') => {
+    if (!message || (source && !matchesSource({source:scope},source))) return;
+    if (query && ![message,scope,meta].join(' ').toLowerCase().includes(query)) return;
+    const last = list.at(-1);
+    if (mode !== 'full' && last && last.scope === scope && last.message === message && last.meta === meta) {
+      last.repeat += repeat;
+      return;
+    }
+    list.push({id,time,scope,message,style,meta,repeat});
+  };
+  let index = 0;
+  function insertEvents(before) {
+    if (mode === 'full') return;
+    while (index < logEvents.length && logEvents[index].after_line < before) {
+      const e = logEvents[index++];
+      const method = e.label.startsWith('Step · ');
+      const keys = Object.entries(e.refs).filter(([key])=>key !== 'worker');
+      const refs = keys.map(([key,value])=>key+' '+value).join(' · ');
+      if (mode === 'activity' && (method || (['Info','Debug'].includes(e.label) && !keys.length))) continue;
+      const label = method ? e.label.slice(7) : e.label;
+      const style = /Exception|Failure|Error|FAIL|ERROR/.test(label) ? 'fail' :
+        /Warning/.test(label) ? 'warn' : /PASS/.test(label) ? 'pass' : method ? 'method' : 'event';
+      const message = [e.task || e.run,label].filter(Boolean).join(' · ');
+      include('e'+e.seq,e.time,e.refs.worker || '@run',message,style,e.repeat,refs);
+    }
   }
+  if (mode !== 'steps') {
+    for (const [seq,time,scope,raw] of rows) {
+      insertEvents(seq);
+      const prefix = '['+scope+'] ';
+      const message = mode === 'activity' ? activity(scope, raw.startsWith(prefix) ? raw.slice(prefix.length) : raw) : raw;
+      const style = /\b(error|failed|exception|traceback)\b(?!["']?\s*[:=]\s*0\b)/i.test(message) ? 'fail' :
+        /\bwarn(ing)?\b/i.test(message) ? 'warn' : /\b(ok|success|passed|completed|archived)\b/i.test(message) ? 'pass' : '';
+      include('c'+seq,time,scope,message,style);
+    }
+  }
+  insertEvents(Infinity);
+  return list;
+}
+
+function display() {
+  if (page !== 'terminal') return;
+  const mode = $('view').value;
   const lines = $('lines');
-  while (lines.firstChild && Number(lines.firstChild.dataset.seq) < rows[0][0]) lines.firstChild.remove();
-  lines.append(fragment);
-  if (!lines.childElementCount) {
-    lines.dataset.empty = $('find').value ? 'No lines match this filter.' :
-      selectedSource ? 'No retained output for this source.' : selected?.active ? 'Waiting for output…' :
-      $('view').value === 'activity' && rows.length ? 'No activity shown. Try Full log.' :
-      'No output retained for this selection.';
+  const entries = timeline();
+  lines.classList.toggle('raw',mode === 'full');
+  const existing = new Map([...lines.children].map(row=>[row.dataset.seq,row]));
+  let previous = null;
+  for (const entry of entries) {
+    const {id,time,scope,message,style,meta,repeat} = entry;
+    let row = existing.get(id);
+    existing.delete(id);
+    if (!row || row.dataset.mode !== mode) {
+      row?.remove();
+      row = element('div','','line '+style);
+      row.dataset.seq = id;
+      row.dataset.mode = mode;
+      const text = element('div',message);
+      if (meta) text.append(element('small',meta));
+      const source = element('span',scope === '@run' ? 'Run' : scope);
+      source.title = source.textContent;
+      row.append(element('time',time),source,text);
+    }
+    const text = row.lastChild;
+    if (repeat > 1) text.dataset.repeat = '×'+repeat.toLocaleString();
+    else delete text.dataset.repeat;
+    const next = previous ? previous.nextSibling : lines.firstChild;
+    if (row !== next) lines.insertBefore(row,next);
+    previous = row;
   }
+  for (const row of existing.values()) row.remove();
+  lines.dataset.empty = $('find').value ? 'No lines match this filter.' :
+    $('source').value ? 'No retained output for this source.' :
+    selected?.active ? 'Waiting for task output…' : mode === 'activity' && rows.length ?
+      'No highlights. Open Raw console for setup and diagnostics.' : 'No output for this view.';
   drawLogMap();
   if (following) lines.scrollTop = lines.scrollHeight;
-  $('counter').textContent = lines.childElementCount + ' shown · ' + cursor + ' received';
+  $('counter').textContent = entries.length+' shown · '+cursor.toLocaleString()+' console lines';
 }
 
 function markLine(line) {
@@ -525,7 +578,7 @@ function drawLogMap() {
       groups.append(tick);
     }
     tick.className = line.classList.contains('fail') ? 'fail' : line.classList.contains('warn') ? 'warn' : '';
-    tick.title = 'Jump to line ' + line.dataset.seq + ' · ' + line.firstChild.textContent;
+    tick.title = 'Jump to line ' + line.dataset.seq.slice(1) + ' · ' + line.firstChild.textContent;
     tick.setAttribute('aria-label',tick.title);
     tick.onclick = () => markLine(line);
   }
@@ -533,8 +586,8 @@ function drawLogMap() {
 }
 
 function filterLogs() {
-  $('lines').replaceChildren();
-  display(rows);
+  logState();
+  display();
   const source = $('source').value;
   $('clear-source').textContent = $('source').selectedOptions[0]?.text + ' ×';
   $('clear-source').hidden = !source;
@@ -550,71 +603,78 @@ function follow(value) {
   if (value) filterLogs();
 }
 
-let logEvents = [], logLimited = false, eventFrame;
+let logEvents = [], logLimited = false, logFrame;
 
 function addEvents(packet) {
-  const last = logEvents.at(-1)?.seq || 0;
-  const fresh = packet.events.filter(event => event.seq > last);
   logLimited ||= packet.limited;
+  const last = logEvents.at(-1)?.seq || 0;
+  const fresh = packet.events.filter(e => e.seq > last);
+  if (!fresh.length) return;
+  // The receiver assigns the growing group a new cursor. Replace its earlier version.
+  const head = fresh[0];
+  if (head.repeat && last >= head.seq - head.repeat + 1) logEvents.pop();
   logEvents = logEvents.concat(fresh).slice(-512);
-  if ((fresh.length || packet.final) && !eventFrame)
-    eventFrame = requestAnimationFrame(() => { eventFrame = 0; paintEvents(); });
+  const sources = new Set([...$('source').options].map(o=>o.value));
+  if (!sources.has('@workers') && fresh.some(e=>workerSource(e.refs.worker)))
+    $('source').add(new Option('All workers','@workers'));
+  for (const scope of new Set(fresh.map(e=>e.refs.worker || '@run'))) {
+    if (!sources.has(scope)) $('source').add(new Option(scope === '@run' ? 'Run events' : scope,scope));
+  }
 }
 
-function paintEvents() {
-  const panel = $('live-log');
-  panel.hidden = !['terminal','monitor'].includes(page) || (!logEvents.length && !logLimited);
-  if (panel.hidden || !panel.open) return;
-  const select = $('event-scope');
-  const workers = [...new Set(logEvents.map(e => e.refs.worker).filter(Boolean))].sort();
-  const scope = select.value;
-  const options = [new Option('All events',''),new Option('Run only','@run'),
-    ...workers.map(w => new Option(w,w))];
-  if (select.length !== options.length || options.some((o,i) => select.options[i]?.value !== o.value)) {
-    select.replaceChildren(...options);
-    select.value = workers.includes(scope) || scope === '@run' ? scope : '';
+function logState() {
+  const s = selected;
+  if (!s) return;
+  const errors = s.send_errors || 0;
+  const note = $('log-note');
+  note.hidden = !errors && !s.limited && !logLimited;
+  note.textContent = errors ? 'Robocorp reported '+errors.toLocaleString()+' log delivery errors. Check the saved report for missing events.' :
+    'Some live events could not be decoded. The console and saved reports are still available.';
+  for (const button of $('log-modes').children) {
+    button.hidden = button.value === 'steps' && !logEvents.length;
+    button.setAttribute('aria-pressed',String(button.value === $('view').value));
   }
-  const events = logEvents.filter(e => !select.value || (e.refs.worker || '@run') === select.value);
-  $('event-count').textContent = '· ' + events.length + (selected?.active ? ' live' : ' retained');
-  $('event-note').textContent = logLimited ? 'Stream incomplete. See console or reports.' :
-    (logEvents[0]?.seq > 1 ? 'Last 512 events · ' : '') + 'Identifiers are scoped to this run';
-  const list = $('live-events');
-  const tail = list.scrollTop + list.clientHeight >= list.scrollHeight - 12;
-  if (list.dataset.scope !== select.value) {
-    list.replaceChildren();
-    list.dataset.scope = select.value;
-  }
-  while (list.firstChild && (!events.length || +list.firstChild.dataset.seq < events[0].seq))
-    list.firstChild.remove();
-  const last = Number(list.lastChild?.dataset.seq || 0);
-  const fragment = document.createDocumentFragment();
-  for (const e of events) {
-    if (e.seq <= last) continue;
-    const row = element('div','', 'line');
-    row.dataset.seq = e.seq;
-    const body = element('div',[e.run,e.task,e.label].filter(Boolean).join(' · '));
-    const keys = Object.entries(e.refs).filter(([k]) => k !== 'worker');
-    if (keys.length) body.append(element('small',keys.map(([k,v]) => k + ' ' + v).join(' · ')));
-    row.append(element('time',e.time),element('span',e.refs.worker || 'Run'),body);
-    fragment.append(row);
-  }
-  list.append(fragment);
-  if (tail) list.scrollTop = list.scrollHeight;
+  const scope = $('source').value;
+  const current = s.workers?.filter(w=>w.item && (!scope || scope === '@workers' || scope === w.worker)) || [];
+  const step = logEvents.findLast(e=>e.label.startsWith('Step · ') &&
+    (!scope || matchesSource({source:e.refs.worker || '@run'},scope)));
+  const task = logEvents.findLast(e=>e.task && (!scope || matchesSource({source:e.refs.worker || '@run'},scope)));
+  const stage = s.stage && !['starting','done'].includes(s.stage) ? s.stage : '';
+  const action = current.length ? current.map(w=>w.worker+' · '+w.item).join('   /   ') :
+    stage || (step ? [step.task,step.label.slice(7)].filter(Boolean).join(' · ') : task?.task);
+  $('current').hidden = !s.active || !action || $('view').value === 'full';
+  $('now-label').textContent = current.length ? 'Working' : stage ? 'Stage' : 'Last observed';
+  $('now').textContent = action || '';
+  $('now').title = action || '';
+  $('now-count').textContent = s.total ? s.done+' / '+s.total+' processed' : step?.repeat ? step.repeat.toLocaleString()+' calls' : '';
 }
-$('event-scope').onchange = paintEvents;
-$('live-log').ontoggle = paintEvents;
+function queueLogPaint() {
+  if (logFrame || page !== 'terminal') return;
+  logFrame = requestAnimationFrame(()=>{
+    logFrame = 0;
+    if (page !== 'terminal') return;
+    logState();
+    if (following) display();
+  });
+}
+for (const button of $('log-modes').children) button.onclick = () => {
+  $('view').value = button.value;
+  $('view').onchange();
+};
 
 function addLines(batch, final) {
   if (batch.length) {
     cursor = batch.at(-1)[0];
     rows = rows.concat(batch).slice(-512);
     const sources = new Set([...$('source').options].map(o => o.value));
+    if (!sources.has('@workers') && batch.some(line=>workerSource(line[2])))
+      $('source').add(new Option('All workers','@workers'));
     for (const source of new Set(batch.map(line => line[2]))) {
       if (!sources.has(source)) $('source').add(new Option(source, source));
     }
     if (selected.stage) {
       const events = $('events');
-      for (const [,time,source,raw] of batch) {
+      for (const [,time,source,raw] of batch.slice(-24)) {
         const message = activity(source,raw.replace('[' + source + '] ',''));
         if (!message) continue;
         const line = element('div','','line');
@@ -624,7 +684,7 @@ function addLines(batch, final) {
       }
     }
   }
-  if (page === 'terminal' && following && (batch.length || final)) display(batch);
+  queueLogPaint();
   $('connection').textContent = final ? 'Run ended · up to 512 lines retained' : 'Live output';
 }
 
@@ -654,11 +714,6 @@ async function watch() {
             showState(packet.state);
             addEvents(packet);
             addLines(packet.lines.filter(line => line[0] > cursor), packet.final);
-            if (packet.state.stage && page === 'terminal' && history.state.auto &&
-                following && !$('find').value && !$('source').value) {
-              history.replaceState({...history.state,page:'monitor',auto:false},'');
-              restore();
-            }
           }
           if (packet.final) {
             if (browsing()) loadRuns();
@@ -773,7 +828,7 @@ function elapsed(seconds) {
 }
 
 const pages = {library:'Robots', activity:'Activity', monitor:'Overview', 'worker-heading':'Workers',
-  report:'Reports', terminal:'Console', artifacts:'Artifacts'};
+  report:'Reports', terminal:'Logs', artifacts:'Artifacts'};
 const browsing = () => page === 'library' || page === 'activity';
 const sections = [...$('sections').children];
 history.scrollRestoration = 'manual';
@@ -815,9 +870,9 @@ function openRun(s) {
 }
 
 function openLogs(source = '') {
-  const matches = reports.filter(f => matchesSource(f,source));
+  const matches = selected?.active ? [] : reports.filter(f => matchesSource(f,source));
   const report = matches.length === 1 ? matches[0] : null;
-  navigate(report ? 'report' : 'terminal', {source, view:'full', id:report?.id});
+  navigate(report ? 'report' : 'terminal', {source, view:'activity', id:report?.id});
 }
 
 function navigate(next, options = {}) {
@@ -852,8 +907,7 @@ async function restore() {
     cursor = 0;
     logEvents = [];
     logLimited = false;
-    $('event-scope').replaceChildren();
-    $('live-events').replaceChildren();
+    $('log-note').hidden = true;
     for (const id of ['files','events','workers','outputs','lines','report-choice']) $(id).replaceChildren();
     $('issues').setAttribute('aria-pressed','false');
     $('workers').classList.remove('issues-only');
@@ -879,7 +933,7 @@ async function restore() {
         selected = detail.state;
         $('source').replaceChildren(new Option('All sources', ''));
         if (selected.stage) $('source').add(new Option('All workers', '@workers'));
-        $('view').value = selected.stage ? 'activity' : 'full';
+        $('view').value = 'activity';
         addEvents(detail);
         addLines(detail.lines, !selected.active);
         if (selected.run === latest.run) {
@@ -899,7 +953,7 @@ async function restore() {
     $('worker-page').hidden = page !== 'worker-heading';
     for (const id of ['terminal','artifacts','report']) $(id).hidden = page !== id;
     if (page === 'terminal') {
-      $('view').value = state.view || (selected.stage ? 'activity' : 'full');
+      $('view').value = state.view || 'activity';
       selectSource(state.source);
       $('find').value = state.find || '';
       follow(state.following !== false);
@@ -909,7 +963,7 @@ async function restore() {
       }
     }
     showState(selected);
-    paintEvents();
+    logState();
     paintFiles();
   }
   updateTabs();
@@ -932,7 +986,7 @@ function updateTabs() {
 for (const button of sections) button.onclick = () => {
   const next = button.dataset.page;
   if (page === 'terminal' && next === 'report' && reports.some(f => matchesSource(f,$('source').value))) {
-    openLogs($('source').value);
+    navigate('report',{source:$('source').value});
   } else if (page === 'report' && next === 'terminal' && selected.stage && previewId != null) {
     $('report-console').click();
   } else navigate(next);
@@ -1239,11 +1293,11 @@ $('lines').onscroll = () => {
   }
 };
 $('source').onchange = () => {
-  history.replaceState({...history.state,source:$('source').value}, '');
+  history.replaceState({...history.state,auto:false,source:$('source').value}, '');
   filterLogs();
 };
 $('view').onchange = () => {
-  history.replaceState({...history.state, view:$('view').value}, '');
+  history.replaceState({...history.state, auto:false, view:$('view').value}, '');
   filterLogs();
 };
 $('find').oninput = filterLogs;

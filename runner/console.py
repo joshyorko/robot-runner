@@ -15,6 +15,7 @@ LIMIT = 512
 MAX_LINE = 2048
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 _SECRET = re.compile(r"token|password|passwd|secret|api_?key|authorization|credential", re.I)
+_ACTOR = re.compile(r"\[((?:worker|consumer)[-_ ]?\d{1,8})\] ", re.I)
 
 
 class Console:
@@ -37,23 +38,40 @@ class Console:
             ],
         )
 
-        self.live = LiveLog(self.redactor)
+        self.live = LiveLog(self.redactor, self.position)
+        self.send_errors = 0
+
+    def position(self):
+        with self.lock:
+            return self.lines[-1][0] if self.lines else 0
 
     def write(self, source, data):
         line = _ANSI.sub("", data.decode(errors="replace")).rstrip()
+        if "ROBOCORP_TASKS_LOG_LISTENER_PORT" in line:
+            line, errors = re.subn(r"Error sending data to ROBOCORP_TASKS_LOG_LISTENER_PORT \(\d+\)\.", "", line)
+            if errors:
+                with self.lock:
+                    self.send_errors += errors
+                line = line.rstrip()
         if line:
             message = self.redactor.text(line) if len(data) <= MAX_LINE else "[long line omitted]"
             if self.reports and source in {"rcc", "pipeline"}:
                 self.reports.observe_run(message)
-            if self.workflow and source in {"rcc", "pipeline"}:
-                actor = re.match(r"\[((?:worker|consumer)[-_ ]?\d{1,8})\] ", message, re.I)
-                if actor:
-                    source = actor[1]
-            if self.observe:
-                self.observe(source, message)
-            with self.lock:
-                seq = self.lines[-1][0] + 1 if self.lines else 1
-                self.lines.append((seq, time.strftime("%H:%M:%S"), source, message))
+            if self.workflow and source in {"rcc", "pipeline"} and _ACTOR.match(message):
+                # Two subprocesses can write both prefixes before either writes a newline.
+                actors = list(_ACTOR.finditer(message))
+                for i, actor in enumerate(actors):
+                    end = actors[i+1].start() if i+1 < len(actors) else len(message)
+                    self._append(actor[1], message[actor.start():end].rstrip())
+            else:
+                self._append(source, message)
+
+    def _append(self, source, message):
+        if self.observe:
+            self.observe(source, message)
+        with self.lock:
+            seq = self.lines[-1][0] + 1 if self.lines else 1
+            self.lines.append((seq, time.strftime("%H:%M:%S"), source, message))
 
     def after(self, cursor):
         with self.lock:

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from runner import Session, catalog
 from runner.console import Console
-from runner.live import MAX_EVENTS, MAX_LINE, PORT, Lines, identifiers
+from runner.live import MAX_EVENTS, MAX_LINE, PORT, identifiers
 
 
 def wait_for(predicate, seconds=3):
@@ -136,10 +136,51 @@ class LiveTests(unittest.TestCase):
             wait_for(lambda: len(self.live.after(0)) == 2)
         self.live.decode(io.StringIO('M a:"PASS"\n' + "ER a|1\n" * (MAX_EVENTS + 1)))
         self.assertEqual(len(self.live.after(0)), MAX_EVENTS)
-        with self.enterContext(socket.socket()) as fake:
-            with patch.object(socket.socket, "recv", return_value=b"x" * (MAX_LINE+1)):
-                with self.assertRaises(ValueError):
-                    next(Lines(fake).readlines())
+        bad.sendall(b"\xff\n" + b"x" * (MAX_LINE + 1) + b"\n" + record("after", "still here"))
+        wait_for(lambda: self.live.after(0)[-1]["task"] == "after")
+
+    def test_burst_crosses_old_record_memo_and_size_limits_without_disconnect(self):
+        client = self.connect()
+        client.settimeout(15)
+        client.sendall(record("consumer", "begin") + b'M m:"METHOD"\nM p:"PASS"\n')
+        client.sendall(b"SE e|m|0.3\n"*100_100)
+        client.sendall(b"".join(f'M token{x}:"{"z"*150}"\n'.encode() for x in range(18_000)))
+        client.sendall(b'SE e|m|0.4\nET p|d|0.5\n')
+        client.shutdown(socket.SHUT_WR)
+        self.assertEqual(client.recv(1), b"")
+        self.assertFalse(self.live.limited)
+        events = self.live.after(0)
+        self.assertEqual(events[-1]["label"], "Task ended · PASS")
+        self.assertEqual(events[-2]["repeat"], 100101)
+        self.assertEqual(events[-2]["task"], "consumer")
+
+    def test_transport_noise_cannot_evict_task_results(self):
+        console = Console()
+        warning = b"Error sending data to ROBOCORP_TASKS_LOG_LISTENER_PORT (49407)."
+        console.write("worker-3", b"item - completed"+warning)
+        for _ in range(1200):
+            console.write("worker-4",warning)
+        console.write("worker-3", b"consumer"+warning+b" status: PASS")
+        self.assertEqual([r[-1] for r in console.after(0)], ["item - completed","consumer status: PASS"])
+        self.assertEqual(console.send_errors,1202)
+
+    def test_interleaved_worker_lines_and_event_positions(self):
+        console = Console()
+        console.workflow = Mock()
+        console.write("rcc", b"[worker-1] A - processing[worker-2] B - processing")
+        console.live.decode(io.StringIO(record("process", "started").decode()))
+        console.write("rcc", b"end")
+        self.assertEqual([row[2] for row in console.after(0)], ["worker-1", "worker-2", "rcc"])
+        self.assertEqual([event["after_line"] for event in console.live.after(0)], [2, 2])
+
+    def test_fatal_decoder_error_drains_sender_until_eof(self):
+        with patch.object(self.live,"decode",side_effect=RuntimeError):
+            client = self.connect()
+            client.settimeout(5)
+            wait_for(lambda: self.live.limited)
+            client.sendall(b'x'*2_000_000)
+            client.shutdown(socket.SHUT_WR)
+            self.assertEqual(client.recv(1), b'')
 
 
 @unittest.skipUnless(os.getenv("RUNNER_LIVE_RCC") == "1", "opt in to provisioning the real Tasks fixture")

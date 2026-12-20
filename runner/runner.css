@@ -85,7 +85,7 @@ input[type=number] {width:56px}
 .tools b {margin-right:auto}
 .tools :is(input,select,button) {font-size:12px;padding:5px 8px}
 .tools input {width:140px}
-#lines {height:max(260px,calc(100dvh - 314px));overflow:auto;scrollbar-gutter:stable;padding:10px 14px;color:var(--text);font:12.5px/1.65 var(--mono);overscroll-behavior:contain}
+#lines {min-height:0;flex:1;overflow:auto;scrollbar-gutter:stable;padding:10px 14px;color:var(--text);font:12.5px/1.65 var(--mono);overscroll-behavior:contain}
 #lines:empty:before {content:attr(data-empty);color:var(--dim)}
 .line {display:grid;grid-template-columns:66px 88px 1fr;gap:10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .line time {color:var(--dim)}
@@ -149,7 +149,7 @@ dialog::backdrop {background:#10142580}
 #outputs .issue {color:var(--red);overflow-wrap:anywhere}
 #monitor.ended #metrics {grid-template-columns:repeat(3,1fr)}
 .ended #metrics>div:nth-child(n+4),.ended #bar {display:none}
-#monitor.preparing #lines:empty:before {content:'Preparing the environment… Installing dependencies on the first run can take a few minutes.'}
+#monitor.preparing #lines:empty:not([data-empty]):before {content:'Preparing the environment… Installing dependencies on the first run can take a few minutes.'}
 @media(prefers-reduced-motion:no-preference) {
   .added {animation:added 2s ease-out}
   @keyframes added {from {background:var(--tint)}}
@@ -224,7 +224,6 @@ button.primary:hover {background:#005c91}
 #events .line div {white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #waiting {color:var(--dim);padding-block:16px}
 @media(max-width:760px){
-  #lines {height:max(240px,calc(100dvh - 315px))}
   #worker-heading #processed {margin-left:0;order:4;width:100%}
   #events .line {grid-template-columns:70px minmax(0,1fr)}
   #events .line time {display:none}
@@ -359,20 +358,6 @@ body:not([data-page=monitor],[data-page=artifacts]) #outputs {display:none}
 .handoffs {margin:.6rem 0;overflow-wrap:anywhere;font:12px/1.8 var(--mono)}
 .handoffs summary {font-family:system-ui,sans-serif}
 #queue-stats small {display:block;color:var(--dim);margin-top:4px}
-#live-log {border-block:1px solid var(--edge);margin-bottom:14px;padding:0 10px 8px}
-#live-log summary {font-weight:600;color:inherit}
-#live-log .bar {margin:6px 0;flex-wrap:wrap}
-#event-count,#event-note {color:var(--dim);font-weight:400}
-#live-events {max-height:9rem;overflow:auto;overscroll-behavior:contain;font:12px/1.7 var(--mono)}
-#live-events .line {grid-template-columns:64px minmax(90px,auto) 1fr}
-#live-events small {display:block;color:var(--dim);font:inherit;overflow-wrap:anywhere}
-body:has(#live-log[open]:not([hidden])) #monitor:not(.expanded) #lines {height:max(220px,calc(100dvh - 555px))}
-#monitor.expanded #live-log {display:none}
-@media(max-width:600px) {
-  #live-events .line {grid-template-columns:64px 1fr}
-  #live-events .line div {grid-column:1/-1}
-}
-
 /* Workspace appearance */
 .workspace-tools {gap:8px;min-width:0}
 #appearance {display:grid;place-items:center;border-radius:50%;padding:8px;flex:none;background:transparent;border-color:transparent}
@@ -497,4 +482,62 @@ body:has(#live-log[open]:not([hidden])) #monitor:not(.expanded) #lines {height:m
   .source-icon {grid-row:1/3;scale:.7}
   .sources strong {align-self:end}
   .sources small {align-self:start}
+}
+
+/* The logs share one scroll position, toolbar and source filter. */
+body[data-page=terminal] {display:flex;flex-direction:column;height:100dvh;min-height:460px}
+body[data-page=terminal] main {flex:1;display:flex;flex-direction:column;width:100%;min-height:0;padding-bottom:14px}
+body[data-page=terminal] :is(#monitor,#details,#terminal) {display:flex;flex:1;flex-direction:column;min-height:0}
+body[data-page=terminal] #sections {margin-bottom:12px}
+#log-note {display:block;font-size:12px;color:var(--amber);margin:0 0 10px}
+#log-modes {padding:2px;gap:2px;background:var(--base);margin-right:auto}
+#log-modes button {flex:0 0 auto;white-space:nowrap;font-size:13px;padding:6px 12px}
+#log-modes button:hover {color:var(--accent)}
+#current {display:flex;align-items:center;gap:14px;padding:11px 16px;background:var(--tint);border-bottom:1px solid var(--edge);font-size:13px}
+#now-label {color:var(--accent);font-weight:600}
+#now {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre;font-weight:550}
+#now-count {margin-left:auto;white-space:nowrap;color:var(--dim);font-variant-numeric:tabular-nums}
+#lines:not(.raw) {background:var(--panel);padding:4px 18px;font:14px/1.45 system-ui,sans-serif}
+#lines:not(.raw) .line {grid-template-columns:78px minmax(85px,11%) minmax(0,1fr);gap:14px;align-items:baseline;padding:9px 4px;border-bottom:1px solid color-mix(in srgb,var(--edge) 64%,transparent)}
+#lines:not(.raw) .line time {font:12px var(--mono)}
+#lines:not(.raw) .line span {font-size:12px;font-weight:560;color:var(--dim)}
+#lines:not(.raw) .line.event div {font-weight:590;color:var(--ink)}
+#lines:not(.raw) .line.method div {font:13px var(--mono)}
+#lines .line small {display:block;color:var(--dim);font-size:12px;white-space:normal}
+#lines .line [data-repeat]:after {content:attr(data-repeat);display:inline-block;color:var(--accent);background:var(--tint);padding:2px 6px;margin-left:10px;border-radius:6px;font:12px var(--mono)}
+#lines .line.fail:not(.marked) {background:color-mix(in srgb,var(--rose) 53%,transparent)}
+#lines .line:hover {background:var(--surface)}
+#lines:empty:before {display:block;padding:1rem 0}
+#lines.raw {padding:12px 16px}
+#lines.raw .line {padding:1px 0}
+#lines.raw .line time {font-size:12px}
+#terminal .tools {border-bottom:1px solid var(--edge)}
+#terminal .foot {border-top:1px solid var(--edge)}
+#terminal .foot span {overflow-wrap:anywhere}
+#terminal select {max-width:175px}
+@media(max-width:760px) {
+  body[data-page=terminal] main {padding-bottom:6px}
+  body[data-page=terminal] #monitor {margin-top:10px}
+  body[data-page=terminal] #sections {margin-block:2px 8px}
+  #terminal .tools {gap:6px;padding:7px}
+  #terminal #log-modes {width:100%;margin:0}
+  #log-modes button {flex:1 0 auto;padding:6px 4px;font-size:12px}
+  #terminal .tools input {width:100px;flex:1 0 100px}
+  #terminal .tools select {max-width:106px}
+  #terminal .foot {font-size:11px;padding:5px 8px}
+  #current {gap:7px;font-size:12px;padding:8px}
+  #current #now-label {display:none}
+  #lines:not(.raw) {padding:2px 9px;font-size:13px}
+  #lines:not(.raw) .line {grid-template-columns:68px minmax(0,1fr);gap:3px 8px;padding:7px 1px}
+  #lines:not(.raw) .line div {grid-column:1/-1}
+  #lines.raw {padding:6px}
+}
+@media(max-width:540px){
+  #terminal .tools {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px}
+  #terminal .tools > * {grid-column:span 2;padding:6px 3px}
+  #terminal #log-modes {grid-column:1/-1}
+  #terminal .tools :is(#source,#clear-source,#find) {width:100%;max-width:none;grid-column:span 3;padding-inline:7px}
+  #terminal #clear-source {overflow:hidden;text-overflow:ellipsis}
+  #monitor.expanded #terminal #stop:not([hidden]) {grid-column:1/-1}
+  #lines:not(.raw) .line {grid-template-columns:60px minmax(0,1fr)}
 }

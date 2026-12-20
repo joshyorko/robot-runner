@@ -82,6 +82,7 @@ def create_app(origin, key, *, home=None):
             if not result["active"] and not console.closed:
                 result.update(active=True, collecting=True)
             result.update(console.reports.summary(), started=console.started, finished=console.finished)
+            result.update(send_errors=console.send_errors, limited=console.live.limited)
         return result
 
     @asynccontextmanager

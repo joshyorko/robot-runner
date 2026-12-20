@@ -14,8 +14,8 @@ from robocorp import log
 from runner.workflow import TRACKER, WORKER
 
 PORT = "ROBOCORP_TASKS_LOG_LISTENER_PORT"
-MAX_CLIENTS = 16
-MAX_CONNECTIONS = 128
+MAX_CLIENTS = 24
+MAX_ENTRIES = 16384
 MAX_LINE = 256 * 1024
 MAX_MEMO = 2 * 1024 * 1024
 MAX_EVENTS = 512
@@ -25,30 +25,94 @@ CLAIM = re.compile(r"WorkItemClaim\(item_id='([\w.-]+)', owner_id='([\w.-]+)', e
 
 
 class Lines:
-    """One readlines iterator per socket, with bounds on the decoder's memo tables."""
+    """Frame one socket. Keep reading through oversized, damaged or unknown records."""
 
-    def __init__(self, connection):
+    TYPES = {b"M", b"P", b"SR", b"ST", b"ET", b"ER", b"L", b"SE", b"STB"}
+
+    def __init__(self, connection, skipped):
         self.connection = connection
+        self.skipped = skipped
+        self.records = self._records()
+        self.memos = {}
+        self.size = 0
+        self.finished = False
+
+    def _records(self):
+        pending = bytearray()
+        discard = False
+        while chunk := self.connection.recv(65536):
+            for part in chunk.splitlines(keepends=True):
+                complete = part.endswith(b"\n")
+                if not discard:
+                    if len(pending) + len(part) > MAX_LINE:
+                        self.skipped()
+                        discard = True
+                        pending.clear()
+                    else:
+                        pending.extend(part)
+                if not complete:
+                    continue
+                if discard:
+                    discard = False
+                    continue
+                line = bytes(pending).strip()
+                pending.clear()
+                kind, _, message = line.partition(b" ")
+                if kind in self.TYPES and message:
+                    try:
+                        yield line.decode("utf-8")
+                    except UnicodeDecodeError:
+                        self.skipped()
+                elif line and kind not in {b"V", b"I", b"ID", b"T", b"C", b"LH", b"EE",
+                        b"AS", b"EA", b"R", b"YS", b"YFS", b"YR", b"YFR", b"S", b"TBE",
+                        b"TBV", b"ETB", b"SPS", b"EPS", b"STD", b"ETD", b"RR", b"RT",
+                        b"RE", b"RTB", b"RYR", b"RYFR", b"RPS", b"RTD"}:
+                    self.skipped()
+        if pending:
+            self.skipped()
 
     def readlines(self):
-        pending = bytearray()
-        memo_bytes = entries = records = 0
-        while chunk := self.connection.recv(16384):
-            pending.extend(chunk)
-            while (end := pending.find(b"\n")) >= 0:
-                line = bytes(pending[:end+1])
-                del pending[:end+1]
-                records += 1
-                if line.startswith((b"M ", b"P ")):
-                    memo_bytes += len(line)
-                    entries += 1
-                if len(line) > MAX_LINE or entries > 16384 or memo_bytes > MAX_MEMO or records > 100000:
-                    raise ValueError("Stream limit")
-                yield line.decode("utf-8")
-            if len(pending) > MAX_LINE:
-                raise ValueError("Line limit")
-        if pending:
-            raise ValueError("Incomplete log record")
+        # The public SDK decoder owns its memo dictionaries. Rebuild them from
+        # bounded definitions at a watermark, without closing the TCP stream or
+        # replaying events. Keep early task definitions and recent references.
+        for kind in ("M", "P"):
+            for key, line in self.memos.items():
+                if key[0] == kind:
+                    yield line
+        definitions = 0
+        for line in self.records:
+            if line.startswith(("M ", "P ")):
+                key, sep, value = line.partition(":")
+                if not sep or not value or len(key) > 80:
+                    self.skipped()
+                    continue
+                if line.startswith("M ") and len(value) > 8192:
+                    # Large argument values, screenshots and payloads are never rendered.
+                    line = key + ':""'
+                self.size += len(line) - len(self.memos.get(key, ""))
+                self.memos[key] = line
+                definitions += 1
+                if self.size >= MAX_MEMO or len(self.memos) >= MAX_ENTRIES or definitions > MAX_ENTRIES:
+                    keys = list(self.memos)
+                    keep = {}
+                    size = 0
+                    for group in (keys[:MAX_ENTRIES//4], reversed(keys)):
+                        start = size
+                        for k in group:
+                            if k in keep:
+                                continue
+                            if len(keep) >= MAX_ENTRIES//2 or size-start+len(self.memos[k]) > MAX_MEMO//4:
+                                break
+                            keep[k] = self.memos[k]
+                            size += len(keep[k])
+                    self.memos, self.size = keep, size
+                    return
+            yield line
+        self.finished = True
+
+    def events(self):
+        while not self.finished:
+            yield from log.iter_decoded_log_format_from_stream(self)
 
 
 def unique(pairs):
@@ -101,7 +165,8 @@ def identifiers(message):
 
 
 class LiveLog:
-    def __init__(self, redactor):
+    def __init__(self, redactor, position=lambda: 0):
+        self.position = position
         self.redactor = redactor
         self.key = secrets.token_bytes(16)
         self.events = deque(maxlen=MAX_EVENTS)
@@ -129,7 +194,6 @@ class LiveLog:
             self.server = None
 
     def _accept(self):
-        count = 0
         while not self.closing:
             try:
                 client, _ = self.server.accept()
@@ -138,11 +202,10 @@ class LiveLog:
             except OSError:
                 break
             with self.lock:
-                if self.closing or len(self.clients) >= MAX_CLIENTS or count >= MAX_CONNECTIONS:
+                if self.closing or len(self.clients) >= MAX_CLIENTS:
                     client.close()
                     self.limited = True
                     continue
-                count += 1
                 thread = threading.Thread(target=self._receive, args=(client,), daemon=True)
                 self.clients[client] = thread
                 try:
@@ -152,13 +215,23 @@ class LiveLog:
                     client.close()
                     self.limited = True
 
+    def skipped(self):
+        self.limited = True
+
     def _receive(self, client):
         try:
             with client:
-                self.decode(Lines(client))
-        except (OSError, ValueError, LookupError, RuntimeError, TypeError, OverflowError, AttributeError):
-            # Decoder exceptions can contain the raw record.
-            self.limited = True
+                try:
+                    self.decode(Lines(client, self.skipped))
+                except Exception:
+                    # The SDK sender logs send failures through this same stream.
+                    # Never let a decoder failure cause a worker-side error loop.
+                    self.skipped()
+                    while not self.closing and client.recv(65536):
+                        pass
+        except OSError:
+            if not self.closing:
+                self.skipped()
         finally:
             with self.lock:
                 self.clients.pop(client, None)
@@ -196,7 +269,9 @@ class LiveLog:
 
     def decode(self, stream):
         task = run = ""
-        for event in log.iter_decoded_log_format_from_stream(stream):
+        previous = None
+        decoded = stream.events() if isinstance(stream, Lines) else log.iter_decoded_log_format_from_stream(stream)
+        for event in decoded:
             kind = event["message_type"]
             if "error" in event:
                 self.limited = True
@@ -241,8 +316,15 @@ class LiveLog:
                 continue
             with self.lock:
                 seq = self.events[-1]["seq"] + 1 if self.events else 1
-                self.events.append(dict(seq=seq, time=time.strftime("%H:%M:%S"), run=run,
-                                        task=task, label=label, refs=refs))
+                position = self.position()
+                entry = dict(seq=seq, time=time.strftime("%H:%M:%S"), run=run, task=task,
+                             label=label, refs=refs, after_line=position)
+                if (kind == "SE" and previous and self.events and self.events[-1] is previous
+                        and previous["label"] == label and previous["after_line"] == position):
+                    entry["repeat"] = previous.get("repeat", 1) + 1
+                    self.events.pop()
+                self.events.append(entry)
+                previous = entry
             if kind in ("ET", "ER"):
                 task = ""
             if kind == "ER":

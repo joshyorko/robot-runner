@@ -83,7 +83,9 @@ and the current run. Type to filter, move with the arrow keys, press Enter to
 open a page or Escape to close the menu. **Stop run** always targets the live
 job, even when you are reading an earlier run.
 
-Scroll up in **Console** to pause automatic scrolling. **Save visible**
+Open **Logs** for a single scrolling timeline of task progress, console
+messages and errors. Switch to **Robocorp steps** for method calls or
+**Raw console** for diagnostic output. Scroll up to pause. **Save visible**
 downloads the displayed lines. A finished task opens **Reports** when a new
 Robocorp log is available. A self-contained `log.html` runs in a sandboxed
 frame with scripts enabled and network resources blocked. Use **Expand**
@@ -115,10 +117,13 @@ and downloads contain original, unmasked data. Review them before sharing.
 Before launch Runner offers the child an ephemeral listener on IPv4 loopback.
 It preserves an existing `ROBOCORP_TASKS_LOG_LISTENER_PORT` and leaves the
 parent environment alone. Tasks that support the upstream stream show
-**Robocorp events** during execution. Console output and saved reports still
+**Robocorp steps** during execution. Console output and saved reports still
 work if a task never connects.
 
-The panel retains 512 events. Each connection has its own Robocorp decoder.
+Runner retains 512 event groups. Repeated method calls are counted.
+Each connection has its own decoder. Runner bounds its memory by refreshing
+the decoder with retained definitions while keeping the socket open.
+Repeated delivery errors are counted separately from task errors.
 Runner shows lifecycle, method names, severity and progress, omitting raw
 messages, arguments, local variables, payloads and console echoes. Explicit
 worker tags and identifiers on the same event can identify a worker or

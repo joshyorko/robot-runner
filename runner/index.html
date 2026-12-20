@@ -108,19 +108,12 @@
       <button data-page="monitor">Overview</button>
       <button data-page="worker-heading">Workers</button>
       <button data-page="report">Reports</button>
-      <button data-page="terminal">Console</button>
+      <button data-page="terminal">Logs</button>
       <button data-page="artifacts">Artifacts <span id="file-count"></span></button>
     </nav>
   </div>
   <p id="capture-warning"></p>
-  <details id="live-log" open hidden>
-    <summary>Robocorp events <span id="event-count"></span></summary>
-    <div class="bar">
-      <select id="event-scope" aria-label="Event scope"></select>
-      <small id="event-note"></small>
-    </div>
-    <div id="live-events" tabindex="0" role="region" aria-label="Robocorp events"></div>
-  </details>
+  <small id="log-note" role="status" hidden></small>
   <div id="details">
     <section hidden id="pool" aria-label="Pipeline">
       <div id="overview">
@@ -142,7 +135,7 @@
       <div id="workers"></div>
       <div id="waiting" hidden>Workers appear when the workflow reports progress.</div></div>
       <div id="recent">
-        <div class="bar"><h2>Recent activity</h2><button class="jump" id="show-console">Open console →</button></div>
+        <div class="bar"><h2>Recent activity</h2><button class="jump" id="show-console">Open logs →</button></div>
         <div id="events"></div>
       </div>
     </section>
@@ -166,11 +159,16 @@
     </section>
     <div id="terminal" hidden>
       <div class="tools">
-        <b>Console</b>
+        <div class="choices" id="log-modes" role="group" aria-label="Log view">
+          <button value="activity" aria-pressed="true">Timeline</button>
+          <button value="steps" aria-pressed="false" hidden>Robocorp steps</button>
+          <button value="full" aria-pressed="false">Raw console</button>
+        </div>
         <button id="stop" class="stop" hidden>Stop run</button>
-        <select id="view" aria-label="Output detail" hidden>
-          <option value="activity">Highlights</option>
-          <option value="full">Full log</option>
+        <select id="view" hidden aria-label="Log view">
+          <option value="activity">Timeline</option>
+          <option value="steps">Robocorp steps</option>
+          <option value="full">Raw console</option>
         </select>
         <button id="clear-source" hidden></button>
         <select id="source" aria-label="Log source"><option value="">All sources</option></select>
@@ -179,6 +177,7 @@
         <button id="save" title="Download visible lines">Save visible</button>
         <button id="expand" aria-pressed="false">Expand</button>
       </div>
+      <div id="current" hidden><span id="now-label"></span><strong id="now"></strong><span id="now-count"></span></div>
       <div id="log-map" hidden><button id="next-issue" class="jump">Next error</button><div id="log-buckets"></div></div>
       <div id="lines" tabindex="0" role="region" aria-label="Run output"></div>
       <div class="foot"><span id="connection"></span><span id="counter"></span></div>
