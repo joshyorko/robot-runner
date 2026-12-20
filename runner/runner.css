@@ -157,6 +157,26 @@ dialog::backdrop {background:#10142580}
 .badge:before {content:'';width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
 .finished {color:var(--green)}
 .bad {color:var(--red)}
+.flow {display:flex;align-items:center;justify-content:space-between;gap:12px;list-style:none;position:relative;isolation:isolate;overflow-x:auto;background:var(--surface);border:1px solid var(--edge);padding:21px clamp(12px,3vw,50px);border-radius:18px;margin:0 0 16px}
+.flow:before {content:'';position:absolute;z-index:-1;left:clamp(35px,5vw,73px);right:clamp(35px,5vw,73px);top:50%;border-top:2px dashed var(--accent)}
+.end {flex:none;width:48px;position:relative;display:flex;justify-content:center;font-size:12px;line-height:0;padding-bottom:58px}
+.end:after,.step:after {content:'';position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:var(--accent);transform:translateY(-50%)}
+.step {position:relative;flex:none;display:grid;width:clamp(114px,15%,200px);min-width:0;background:var(--panel);border:1px solid var(--line);box-shadow:0 5px 16px #00193d14;border-radius:16px;padding:16px;overflow-wrap:anywhere}
+.stage-log {position:absolute;inset:0;padding:0;background:transparent;border:none;border-radius:inherit}
+.stage-log:hover {background:color-mix(in srgb,var(--accent) 8%,transparent);box-shadow:0 0 0 1px var(--accent)}
+.stage-log:after {content:'↗';position:absolute;right:9px;top:6px;font-weight:400;color:var(--accent)}
+@media(max-width:760px) {.stage-log:after {display:none}}
+.step:after {right:-6px;background:var(--line);box-shadow:0 0 0 1px var(--accent)}
+.step small {color:var(--dim);margin:3px 0 20px}
+.step time:not(:empty):before {content:' · '}
+.step time {white-space:nowrap;font-variant-numeric:tabular-nums}
+.step span {display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text)}
+.step span:before {content:'';width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.step.current {border-color:var(--accent);box-shadow:0 0 20px color-mix(in srgb,var(--accent) 18%,transparent)}
+.step.current span {color:var(--accent)}
+.step.passed span {color:var(--green)}
+.step.passed span:before {content:'✓';width:14px;height:14px;font:bold 11px/14px system-ui;text-align:center;background:var(--green);color:#162d25}
+.step.broken span {color:var(--red)}
 #metrics {display:grid;grid-template-columns:repeat(5,1fr);margin:20px 0 22px;gap:12px}
 dt {font-size:13px;color:var(--dim)}
 dd {font-size:clamp(22px,2.2vw,30px);font-weight:620;font-variant-numeric:tabular-nums;letter-spacing:-.04em;margin:3px 0 0}
@@ -540,4 +560,33 @@ body[data-page=terminal] #sections {margin-bottom:12px}
   #terminal #clear-source {overflow:hidden;text-overflow:ellipsis}
   #monitor.expanded #terminal #stop:not([hidden]) {grid-column:1/-1}
   #lines:not(.raw) .line {grid-template-columns:60px minmax(0,1fr)}
+}
+.flow-heading {justify-content:space-between;margin-bottom:8px}
+.flow .end button {padding:2px 0;font-size:12px;position:absolute;bottom:44px}
+.flow .step strong {margin-right:8px;text-transform:capitalize}
+.flow .step.current:after {background:var(--accent)}
+.flow .step.broken {border-color:var(--red)}
+.flow .step.broken:after {background:var(--red);box-shadow:none}
+.flow .step.passed:after {background:var(--green);box-shadow:none}
+.flow .step.current:before {content:'';position:absolute;width:8px;height:8px;background:var(--accent);border-radius:50%;top:calc(50% - 4px);left:-5px}
+.flow .step:after,.flow .end:after {pointer-events:none}
+#recent .bar {flex-wrap:wrap;gap:4px}
+#recent h2 {margin-right:auto}
+#run-steps {text-align:left;padding:8px 15px;white-space:normal}
+@media(prefers-reduced-motion:no-preference) {
+  .flow .current:before {animation:arrival 1.5s ease-in-out infinite}
+  @keyframes arrival {0% {transform:translateX(-30px);opacity:0} 55% {opacity:1} 100% {transform:translateX(0);opacity:.15}}
+  .flow .step {transition:box-shadow .2s,border-color .2s}
+}
+@media(max-width:760px) {
+  .flow {gap:12px;padding:14px 10px}
+  .flow .end {display:none}
+  .flow:before {left:12px;right:12px}
+  .flow .step {width:calc((100% - 24px)/3);min-width:92px;padding:10px 7px;font-size:12px;border-radius:10px}
+  .flow .step strong {margin:0}
+  .flow .step small {margin-bottom:10px}
+  .flow .step span {font-size:11px;gap:4px}
+  .flow .step:after {width:7px;height:7px;right:-4px}
+  #recent h2 {flex-basis:100%}
+  #recent .jump {padding:5px 0}
 }

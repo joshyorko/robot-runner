@@ -28,6 +28,8 @@ class Lines:
     """Frame one socket. Keep reading through oversized, damaged or unknown records."""
 
     TYPES = {b"M", b"P", b"SR", b"ST", b"ET", b"ER", b"L", b"SE", b"STB"}
+    LOCATION_FIELDS = {"SE": 0, "ST": 0, "L": 2}
+    CONSTANTS = {'"METHOD"', '"GENERATOR"', '"UNTRACKED_GENERATOR"', '"PASS"', '"FAIL"', '"ERROR"', '"SKIP"'}
 
     def __init__(self, connection, skipped):
         self.connection = connection
@@ -71,10 +73,36 @@ class Lines:
         if pending:
             self.skipped()
 
+    def _compact(self):
+        # Locations (P) reference four strings (M). Retain each complete group
+        # together, ahead of ephemeral argument values. Replay strings first.
+        keep = {}
+        size = 0
+
+        def retain(keys):
+            nonlocal size
+            additions = {k: self.memos[k] for k in keys if k not in keep}
+            cost = sum(map(len, additions.values()))
+            if len(keep) + len(additions) <= MAX_ENTRIES//2 and size + cost <= MAX_MEMO//2:
+                keep.update(additions)
+                size += cost
+
+        for key, line in self.memos.items():
+            if key.startswith("M ") and line.partition(":")[2] in self.CONSTANTS:
+                retain([key])
+        for key in reversed(self.memos):
+            if key.startswith("P "):
+                refs = self.memos[key].partition(":")[2].split("|")[:4]
+                retain([key, *("M " + ref for ref in refs)])
+        for key in reversed(self.memos):
+            if len(keep) >= MAX_ENTRIES//2:
+                break
+            if key.startswith("M "):
+                retain([key])
+        self.memos = {key: line for key, line in self.memos.items() if key in keep}
+        self.size = size
+
     def readlines(self):
-        # The public SDK decoder owns its memo dictionaries. Rebuild them from
-        # bounded definitions at a watermark, without closing the TCP stream or
-        # replaying events. Keep early task definitions and recent references.
         for kind in ("M", "P"):
             for key, line in self.memos.items():
                 if key[0] == kind:
@@ -86,27 +114,37 @@ class Lines:
                 if not sep or not value or len(key) > 80:
                     self.skipped()
                     continue
-                if line.startswith("M ") and len(value) > 8192:
-                    # Large argument values, screenshots and payloads are never rendered.
+                if key.startswith("P "):
+                    refs = value.split("|")
+                    if (len(refs) != 5 or not re.fullmatch(r"-?\d{1,12}", refs[-1])
+                            or any("M " + ref not in self.memos for ref in refs[:4])):
+                        self.skipped()
+                        self.size -= len(self.memos.pop(key, ""))
+                        continue
+                elif len(value) > 8192:
                     line = key + ':""'
+                else:
+                    try:
+                        decoded = json.loads(value)
+                        if decoded is not None and not isinstance(decoded, str):
+                            raise ValueError
+                    except (ValueError, RecursionError):
+                        self.skipped()
+                        line = key + ':""'
                 self.size += len(line) - len(self.memos.get(key, ""))
                 self.memos[key] = line
                 definitions += 1
                 if self.size >= MAX_MEMO or len(self.memos) >= MAX_ENTRIES or definitions > MAX_ENTRIES:
-                    keys = list(self.memos)
-                    keep = {}
-                    size = 0
-                    for group in (keys[:MAX_ENTRIES//4], reversed(keys)):
-                        start = size
-                        for k in group:
-                            if k in keep:
-                                continue
-                            if len(keep) >= MAX_ENTRIES//2 or size-start+len(self.memos[k]) > MAX_MEMO//4:
-                                break
-                            keep[k] = self.memos[k]
-                            size += len(keep[k])
-                    self.memos, self.size = keep, size
+                    self._compact()
                     return
+            else:
+                kind, _, message = line.partition(" ")
+                field = self.LOCATION_FIELDS.get(kind)
+                if field is not None:
+                    parts = message.split("|", field + 1)
+                    if len(parts) <= field or "P " + parts[field] not in self.memos:
+                        self.skipped()
+                        continue
             yield line
         self.finished = True
 
@@ -304,7 +342,7 @@ class LiveLog:
                 if progress := TRACKER.search(message):
                     label = "Progress " + progress[1] + " / " + progress[2]
                 refs = {k: self._reference(k, v) for k, v in identifiers(message).items()}
-            elif kind == "SE" and event.get("type") == "METHOD":
+            elif kind == "SE" and event.get("type") in ("METHOD", "GENERATOR", "UNTRACKED_GENERATOR"):
                 name = event.get("name")
                 if not isinstance(name, str) or not LABEL.fullmatch(name):
                     continue

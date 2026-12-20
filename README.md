@@ -31,7 +31,9 @@ counts and file sizes link to their own evidence. Collapse the chart to
 leave the list in focus. In the console, select a mark or **Next error**
 to pause scrolling at a specific line.
 
-RCC provisions the pinned Three.js modules and license in Holotree.
+RCC runs `scripts/install_three.py` during post-install to provision the
+pinned Three.js modules and license in Holotree. RCC keys the build on the
+hook command, so change the hook when updating the installer or asset pin.
 The initial environment build needs access to the npm registry. Runner
 uses local assets afterward. Browsers without worker WebGL use the same
 controls with a flat chart. Motion follows the system reduced-motion
@@ -83,8 +85,9 @@ and the current run. Type to filter, move with the arrow keys, press Enter to
 open a page or Escape to close the menu. **Stop run** always targets the live
 job, even when you are reading an earlier run.
 
-Open **Logs** for a single scrolling timeline of task progress, console
-messages and errors. Switch to **Robocorp steps** for method calls or
+Open **Logs** for a single scrolling timeline of task progress, method
+calls, console messages and errors. Switch to **Robocorp steps** to
+focus on structured events or
 **Raw console** for diagnostic output. Scroll up to pause. **Save visible**
 downloads the displayed lines. A finished task opens **Reports** when a new
 Robocorp log is available. A self-contained `log.html` runs in a sandboxed
@@ -168,7 +171,10 @@ No new project file, SDK or instrumentation is required.
 - **Run workflow** appears for recognized local Bash launchers that call
   several declared tasks. It requires a separate confirmation and runs that
   script once. The project owns scheduling, parallelism and recovery.
-- **Overview** and **Workers** use observed stage markers, worker messages
+- **Overview** opens the connected stage diagram when a workflow reports
+  its first stage. Select a stage to inspect its logs. **Workers** opens
+  with live cards. Choose **Compare durations** or **Compare workers**
+  for the optional charts. Both views use observed stage markers, worker messages
   and available reports. Progress and queue counts appear only when emitted.
   Missing telemetry stays unavailable. Runner does not open a queue database,
   fetch work items, or ask an adapter to perform recovery.

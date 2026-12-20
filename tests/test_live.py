@@ -154,6 +154,33 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(events[-2]["repeat"], 100101)
         self.assertEqual(events[-2]["task"], "consumer")
 
+    def test_middle_locations_and_their_dependencies_survive_multiple_rollovers(self):
+        client = self.connect()
+        client.settimeout(10)
+        with self.assertNoLogs("robocorp.log._decoder", level="WARNING"):
+            client.sendall(b'M lib:"tasks"\nM path:"tasks.py"\nM doc:""\n')
+            client.sendall(b"".join(f'M a{i}:"input"\n'.encode() for i in range(6000)))
+            client.sendall(b'M name:"add_file"\nM method:"METHOD"\nP agd:name|lib|path|doc|1\n')
+            client.sendall(b"".join(f'M b{i}:"output"\n'.encode() for i in range(6000)))
+            client.sendall(b'P agg:name|lib|path|doc|2\n')
+            client.sendall(b"".join(f'M c{i}:"value"\n'.encode() for i in range(40_000)))
+            client.sendall(b'SE agd|method|1\nSE agg|method|2\n' * 50)
+            client.shutdown(socket.SHUT_WR)
+            self.assertEqual(client.recv(1), b"")
+        self.assertFalse(self.live.limited)
+        event, = self.live.after(0)
+        self.assertEqual((event["label"], event["repeat"]), ("Step · add_file", 100))
+
+    def test_incomplete_location_is_skipped_without_losing_subsequent_events(self):
+        client = self.connect()
+        with self.assertNoLogs("robocorp.log._decoder", level="WARNING"):
+            client.sendall(b'P agd:missing|s|t|u|1\nSE agd|f|1\nST unknown|1\nL I|f|unknown|1\n')
+            client.sendall(record("continued", "ok"))
+            client.shutdown(socket.SHUT_WR)
+            self.assertEqual(client.recv(1), b"")
+        self.assertTrue(self.live.limited)
+        self.assertEqual(self.live.after(0)[-1]["task"], "continued")
+
     def test_transport_noise_cannot_evict_task_results(self):
         console = Console()
         warning = b"Error sending data to ROBOCORP_TASKS_LOG_LISTENER_PORT (49407)."
@@ -203,6 +230,8 @@ class RealRccTests(unittest.TestCase):
             self.assertIsNone(session.process.poll())
             self.assertEqual({e["refs"]["worker"] for e in claims()}, {"worker-1", "worker-2"})
             self.assertTrue(all(e["task"] == "process" for e in claims()))
+            self.assertTrue(any(e["label"] == "Step · check_invoice" and e["task"] == "process"
+                                for e in console.live.after(0)))
             wait_for(lambda: sum(e["label"] == "Progress 1 / 4" for e in console.live.after(0)) == 2)
         finally:
             (root / "continue").touch()

@@ -117,6 +117,11 @@
   <div id="details">
     <section hidden id="pool" aria-label="Pipeline">
       <div id="overview">
+      <div class="bar flow-heading" id="flow-heading">
+        <h2>Pipeline</h2>
+        <button class="jump" id="stage-chart" aria-pressed="false">Compare durations</button>
+      </div>
+      <ol id="steps" class="flow" aria-label="Observed pipeline stages"></ol>
       <div id="stages"></div>
       <dl id="metrics">
         <div><dt>Items</dt><dd id="planned"></dd></div>
@@ -130,12 +135,13 @@
         <h2>Workers</h2><span id="pool-count" class="count"></span>
         <span id="busy" class="badge"></span><span id="processed"></span>
         <button id="issues" hidden aria-pressed="false">Failures only</button>
+        <button id="worker-chart" class="jump" aria-pressed="false">Compare workers</button>
       </div>
       <progress id="bar" aria-label="Items processed"></progress>
       <div id="workers"></div>
       <div id="waiting" hidden>Workers appear when the workflow reports progress.</div></div>
       <div id="recent">
-        <div class="bar"><h2>Recent activity</h2><button class="jump" id="show-console">Open logs →</button></div>
+        <div class="bar"><h2>Recent activity</h2><button class="jump" id="show-steps" hidden>Robocorp steps →</button><button class="jump" id="show-console">Open logs →</button></div>
         <div id="events"></div>
       </div>
     </section>
@@ -178,6 +184,7 @@
         <button id="expand" aria-pressed="false">Expand</button>
       </div>
       <div id="current" hidden><span id="now-label"></span><strong id="now"></strong><span id="now-count"></span></div>
+      <button class="jump" id="run-steps" hidden>Show steps without a worker ID →</button>
       <div id="log-map" hidden><button id="next-issue" class="jump">Next error</button><div id="log-buckets"></div></div>
       <div id="lines" tabindex="0" role="region" aria-label="Run output"></div>
       <div class="foot"><span id="connection"></span><span id="counter"></span></div>

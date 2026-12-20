@@ -75,7 +75,7 @@ function taskMap() {
 
 function runMap(s) {
   if (!s) return;
-  if (page === 'monitor' && s.steps?.length) {
+  if (page === 'monitor' && s.steps?.length && $('stage-chart').getAttribute('aria-pressed') === 'true') {
     const failed = s.workers.filter(w => w.failed);
     const items = s.steps.map(step=>{
       const {task,source,parallel} = step;
@@ -93,7 +93,7 @@ function runMap(s) {
     return {title:'Stage duration',summary:'Observed this run',host:$('stages'),mode:'stages',items,
       action:null};
   }
-  if (page === 'worker-heading' && s.workers?.length) {
+  if (page === 'worker-heading' && s.workers?.length && $('worker-chart').getAttribute('aria-pressed') === 'true') {
     const filtered = $('workers').classList.contains('issues-only');
     const items = s.workers.filter(w=>!filtered || w.failed).map(w=>({
       id:w.worker,name:w.worker,amount:w.done+w.failed,unit:(w.done+w.failed)+' processed',

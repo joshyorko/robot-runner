@@ -12,8 +12,13 @@ from actions.work_items._fencing import WorkItemClaim
 from robocorp.tasks import task
 
 
+def check_invoice():
+    return True
+
+
 @task
 def process():
+    check_invoice()
     worker = os.environ["TEST_WORKER"]
     first = worker == "worker-1"
     owner = str(UUID(int=1 if first else 2))

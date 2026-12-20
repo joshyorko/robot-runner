@@ -386,7 +386,63 @@ function appendPaths(outputs, s) {
   }
 }
 
+function stageFlow(s) {
+  const flow = $('steps');
+  const steps = s.steps;
+  $('flow-heading').hidden = !steps.length;
+  flow.hidden = !steps.length || $('stage-chart').getAttribute('aria-pressed') === 'true';
+  $('worker-chart').hidden = !s.workers.length;
+  if (flow.hidden) return;
+  if (flow.dataset.run !== s.run) {
+    const first = element('li','Inputs','end');
+    const last = element('li','','end');
+    const output = element('button','Outputs','jump');
+    output.onclick = () => navigate('artifacts');
+    last.append(output);
+    flow.replaceChildren(first,last);
+    flow.dataset.run = s.run;
+  }
+  const current = steps.findIndex(step => step.task === s.stage);
+  steps.forEach(({task,source,parallel},i) => {
+    let card = flow.children[i+1];
+    if (card === flow.lastElementChild) {
+      card = element('li','','step');
+      const button = element('button','','stage-log');
+      button.onclick = () => openLogs(button.value);
+      card.append(element('strong',task),element('small',''),element('span',''),button);
+      flow.lastElementChild.before(card);
+    }
+    const [,detail,status,button] = card.children;
+    const result = s.stage_results[task];
+    const running = s.active && !s.stopped && i === current;
+    const failed = result === 'failed' || (parallel && s.workers.some(w=>w.failed));
+    const done = i < current || (!s.active && !s.stopped && !s.code) || (current === -1 && i < steps.length-1);
+    const caption = result === 'skipped' ? 'Skipped' : failed ? (running ? 'Issues' : 'Failed') :
+      running ? 'Running' : done ? 'Done' : s.stopped ? 'Stopped' : 'Ended';
+    card.classList.toggle('current',running);
+    card.classList.toggle('passed',caption === 'Done');
+    card.classList.toggle('broken',failed);
+    const t = s.durations[task];
+    const duration = t == null || result === 'skipped' ? '' : t < 1 ? '<1s' : elapsed(t);
+    detail.textContent = [parallel ? s.workers.length+' workers' : '',duration].filter(Boolean).join(' · ');
+    if (status.textContent !== caption) status.textContent = caption;
+    button.value = source;
+    button.setAttribute('aria-label',task+' · '+caption+' · View logs');
+  });
+}
+
+for (const [id,alternate] of [['stage-chart','Compare durations'],['worker-chart','Compare workers']]) {
+  $(id).onclick = () => {
+    const enable = $(id).getAttribute('aria-pressed') !== 'true';
+    $(id).setAttribute('aria-pressed',String(enable));
+    $(id).textContent = enable ? (id === 'stage-chart' ? 'Show pipeline' : 'Hide comparison') : alternate;
+    stageFlow(selected);
+    refreshOverview();
+  };
+}
+
 function workerView(s) {
+  stageFlow(s);
   $('failed-workers').hidden = !s.workers.some(w => w.failed);
   const working = s.active && !s.stopped && (s.stage === 'starting' ||
     s.steps.some(step => step.parallel && step.task === s.stage));
@@ -484,7 +540,7 @@ function timeline() {
       const method = e.label.startsWith('Step · ');
       const keys = Object.entries(e.refs).filter(([key])=>key !== 'worker');
       const refs = keys.map(([key,value])=>key+' '+value).join(' · ');
-      if (mode === 'activity' && (method || (['Info','Debug'].includes(e.label) && !keys.length))) continue;
+      if (mode === 'activity' && ['Info','Debug'].includes(e.label) && !keys.length) continue;
       const label = method ? e.label.slice(7) : e.label;
       const style = /Exception|Failure|Error|FAIL|ERROR/.test(label) ? 'fail' :
         /Warning/.test(label) ? 'warn' : /PASS/.test(label) ? 'pass' : method ? 'method' : 'event';
@@ -635,6 +691,9 @@ function logState() {
     button.setAttribute('aria-pressed',String(button.value === $('view').value));
   }
   const scope = $('source').value;
+  const unscoped = logEvents.some(e=>e.label.startsWith('Step · ') && !e.refs.worker);
+  $('show-steps').hidden = !logEvents.length;
+  $('run-steps').hidden = !unscoped || !scope || scope === '@run' || $('view').value === 'full';
   const current = s.workers?.filter(w=>w.item && (!scope || scope === '@workers' || scope === w.worker)) || [];
   const step = logEvents.findLast(e=>e.label.startsWith('Step · ') &&
     (!scope || matchesSource({source:e.refs.worker || '@run'},scope)));
@@ -714,6 +773,12 @@ async function watch() {
             showState(packet.state);
             addEvents(packet);
             addLines(packet.lines.filter(line => line[0] > cursor), packet.final);
+            if (page === 'monitor' && packet.events.length) logState();
+            if (packet.state.steps?.length && page === 'terminal' && history.state.auto &&
+                following && !$('find').value && !$('source').value) {
+              history.replaceState({...history.state, page:'monitor', auto:false}, '');
+              restore();
+            }
           }
           if (packet.final) {
             if (browsing()) loadRuns();
@@ -879,7 +944,7 @@ function navigate(next, options = {}) {
   const workspace = ['library','activity'].includes(next);
   const target = workspace ? '' : options.run || run;
   if (next === page && target === run && !options.source && options.id == null) return;
-  const drill = options.source || options.id != null;
+  const drill = options.source || options.id != null || options.view === 'steps';
   if (page === 'terminal') history.replaceState({...history.state,find:$('find').value,
     following,offset:$('lines').scrollTop},'');
   const sameRun = target && target === run && !drill && !history.state.source && page !== 'terminal';
@@ -953,6 +1018,10 @@ async function restore() {
     $('worker-page').hidden = page !== 'worker-heading';
     for (const id of ['terminal','artifacts','report']) $(id).hidden = page !== id;
     if (page === 'terminal') {
+      if (state.auto && selected.steps?.length) {
+        history.replaceState({...state,page:'monitor',auto:false},'');
+        return restore();
+      }
       $('view').value = state.view || 'activity';
       selectSource(state.source);
       $('find').value = state.find || '';
@@ -998,6 +1067,8 @@ $('failed-workers').onclick = () => {
   navigate('worker-heading');
 };
 $('show-console').onclick = () => navigate('terminal');
+$('show-steps').onclick = () => navigate('terminal',{view:'steps'});
+$('run-steps').onclick = () => navigate('terminal',{view:'steps',source:'@run'});
 $('clear-source').onclick = () => {
   selectSource();
   $('source').onchange();
