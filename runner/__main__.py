@@ -27,6 +27,7 @@ class Selection(BaseModel):
     task: str = ""
     org: str = ""
     workers: int = 4
+    jatt: bool = False
 
 
 class Source(BaseModel):
@@ -39,6 +40,7 @@ def create_app(origin, key, *, home=None):
     session = Session()
     library = Library(home)
     importing = asyncio.Lock()
+    stopping = asyncio.Lock()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -113,11 +115,14 @@ def create_app(origin, key, *, home=None):
 
     @app.post("/start")
     async def start(selection: Selection):
+        if stopping.locked():
+            raise HTTPException(409, "Wait for the current run to stop.")
         robot = next((r for r in library.current["robots"] if r["path"] == selection.path), None)
         if not robot:
             raise HTTPException(400, "Reload the robot folder.")
         try:
-            return session.start(robot, selection.group, selection.task, selection.org, selection.workers)
+            return session.start(robot, selection.group, selection.task, selection.org, selection.workers,
+                                 jatt=selection.jatt)
         except (OSError, RuntimeError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
 
@@ -149,9 +154,10 @@ def create_app(origin, key, *, home=None):
         return StreamingResponse(updates(), media_type="application/x-ndjson")
 
     @app.post("/stop")
-    async def stop():
+    async def stop(run: str):
         try:
-            await asyncio.to_thread(session.stop)
+            async with stopping:
+                await asyncio.to_thread(session.stop, run)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return session.status()

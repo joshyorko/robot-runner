@@ -53,6 +53,9 @@ You can add it again with **+ Add robot**.
 - Each task uses the selected project's own manifest, working directory and RCC
   environment. Developer tasks appear under **Developer**. Supply required
   environment variables before launching Runner.
+- Use **Stop run** to stop the current task, parallel workers or packaging.
+  The control stays visible when the console is collapsed. Runner stops the
+  process group it launched. Detached external services can outlive a run.
 - Run one job at a time. The console keeps up to 512 lines from the current or
   latest job in memory, including while the browser is disconnected. It displays
   complete lines after the process flushes them. Lines over 2 KiB are omitted.
@@ -64,16 +67,19 @@ You can add it again with **+ Add robot**.
 ## Optional Fetch Repos support
 
 Add a current [Fetch Repos Bot](https://github.com/joshyorko/fetch-repos-bot)
-checkout. **Run pipeline** invokes its own `scripts/run_pipeline.sh`. Runner
-follows the stage and worker logs and reads the final report. Select a worker
-to filter its messages, or switch from **Activity** to **Full log** for diagnostics.
-The result stays in that checkout's run directory.
+checkout. Its card shows one **Run pipeline** action. Enter a GitHub account,
+choose the worker limit, and optionally select **Create JATT capsule after
+archiving**. No environment variables are required for this choice.
 
-**Producer** uses the account field to plan without cloning. Subsequent
-QueueStatus, Consumer, Reporter, Dashboard and InspectQueue tasks share that
-checkout's latest run ID for this session. To target an existing queue with
-Producer, set `FRB_RUN_ID` before launch. Use the robot's **AssistantOrg** for
-guided recovery and JATT.
+With JATT selected, the robot's JATT task runs the archive pipeline once and
+packs the reconciled result under the same run ID. Runner displays the capsule
+path after packaging succeeds. Check the repository counts for any failures.
+With the checkbox clear, Runner only runs the archive pipeline.
+
+Follow the steps in **Overview**. **Workers** shows each worker's current or
+last repository, recent results and totals. Select a worker to filter the
+console, or switch from **Activity** to **Full log** for diagnostics. For individual tasks or guided recovery, use RCC in the Fetch
+Repos checkout, including `rcc run -t AssistantOrg`.
 
 ## Develop
 

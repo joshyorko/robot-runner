@@ -1,8 +1,8 @@
 """Local RCC library. Reading a manifest never imports the target robot."""
 
 import os
-import signal
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
@@ -10,6 +10,7 @@ import yaml
 
 from runner import archives
 from runner.console import Console
+from runner.processes import stop_group
 
 HOME = Path(__file__).resolve().parent.parent
 
@@ -77,33 +78,40 @@ class Session:
         self.stopped = False
         self.console = None
         self.run_ids = {}
+        self.stopping = threading.Lock()
 
     def status(self):
         if self.pipeline:
             snap = self.pipeline.snapshot()
             report = snap["report"] or {}
-            return dict(title=self.title, active=not snap["finished"], stage=snap["stage"],
+            return dict(title=self.title, run=self.console.id if self.console else "", active=not snap["finished"], stage=snap["stage"],
                         total=snap["total"], done=snap["finished_items"], workers=snap["workers"],
                         verdict=report.get("verdict"), counts=report.get("counts"),
+                        jatt=snap.get("jatt", False), capsule=snap.get("capsule"), jatt_error=snap.get("jatt_error", False),
                         archive_error=bool(report.get("final_archive", {}).get("error")),
                         failed=bool(snap["error"]),
                         stopped=snap["cancelled"], path=snap["run_dir"])
         if self.process:
             code = self.process.poll()
-            return dict(title=self.title, active=code is None, code=code, stopped=self.stopped)
+            return dict(title=self.title, run=self.console.id, active=code is None or self.stopping.locked(),
+                        code=code, stopped=self.stopped)
         return {}
 
-    def start(self, robot, group, task="", org="", workers=4):
+    def start(self, robot, group, task="", org="", workers=4, *, jatt=False):
         if self.status().get("active"):
             raise ValueError("A run is already active.")
+        if jatt and (group != "pipeline" or "JATT" not in robot["tasks"]):
+            raise ValueError("Choose a Fetch Repos pipeline with JATT support.")
+        if robot["guided"] and group == "tasks" and task == "JATT":
+            raise ValueError("Select Create JATT capsule and run the pipeline.")
         console = Console()
         if group == "pipeline":
             if not robot["guided"] or not 1 <= workers <= 16:
                 raise ValueError("Choose Fetch Repos and between 1 and 16 workers.")
             pipeline = archives.Pipeline(Path(robot["path"]))
-            self.run_ids[robot["path"]] = pipeline.start(org, workers).run_id
+            self.run_ids[robot["path"]] = pipeline.start(org, workers, jatt=jatt).run_id
             self.pipeline, self.process = pipeline, None
-            self.title = f"Archive · {org}"
+            self.title = f"Archive · {org}" + (" + JATT" if jatt else "")
             console.observe = pipeline.observe
             console.follow(console.pipeline, pipeline)
         else:
@@ -124,18 +132,17 @@ class Session:
         self.console = console
         return self.status()
 
-    def stop(self):
+    def stop(self, run=None):
+        if run is not None and (not self.console or run != self.console.id):
+            raise ValueError("This run has ended. Refresh to see the current run.")
         if not self.status().get("active"):
             return
         if self.pipeline:
             self.pipeline.cancel()
-        else:
-            self.stopped = True
+        elif self.stopping.acquire(blocking=False):
             try:
-                os.killpg(self.process.pid, signal.SIGTERM)
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.process.pid, signal.SIGKILL)
-                self.process.wait()
-            except ProcessLookupError:
-                pass
+                if self.process.poll() is None:
+                    self.stopped = True
+                    stop_group(self.process)
+            finally:
+                self.stopping.release()

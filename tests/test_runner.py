@@ -116,7 +116,10 @@ class RunnerTests(unittest.TestCase):
         self.addCleanup(proc.kill)
         with patch("runner.launch", return_value=proc):
             session.start(self.item, "tasks", "Run Task")
-        session.stop()
+        with self.assertRaises(ValueError):
+            session.stop("stale-run")
+        self.assertTrue(session.status()["active"])
+        session.stop(session.status()["run"])
         self.assertFalse(session.status()["active"])
         self.assertTrue(session.status()["stopped"])
 

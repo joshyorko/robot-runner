@@ -4,9 +4,18 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Robot Runner</title>
 <link rel="stylesheet" href="/runner.css">
+<nav aria-label="Workspace">
+  <div class="brand"><span class="logo" aria-hidden="true">R</span> Robot Runner</div>
+  <small>Local workspace</small>
+  <a href="#library" aria-current="location"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="4"/><path d="M12 2v4M8 11v4m8-4v4"/></svg>Robots</a>
+  <a href="#monitor" hidden><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Overview</a>
+  <a href="#worker-heading" hidden><svg viewBox="0 0 24 24"><circle cx="8" cy="7" r="4"/><path d="M1 21v-2q0-5 7-5t7 5v2M16 4q7 3 0 7m2 4q5 0 5 6"/></svg>Workers</a>
+  <a href="#terminal" hidden><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h6"/></svg>Console</a>
+</nav>
 <main>
 <header>
-  <div class="brand"><span class="logo" aria-hidden="true">›_</span> Robot Runner</div>
+  <span id="crumb">Workspace &nbsp; / &nbsp; Robots</span>
+  <div id="running" hidden><span id="running-name"></span><button class="stop">Stop run</button></div>
   <button class="primary" id="add">+ Add robot</button>
 </header>
 <dialog id="dialog" aria-labelledby="add-title">
@@ -44,15 +53,26 @@
 <section id="monitor" hidden>
   <div class="bar">
     <span id="state" role="status"></span><strong id="job"></strong>
-    <span id="progress"></span><button id="stop" hidden>Stop run</button>
+    <span id="progress"></span><button id="stop" class="stop" hidden>Stop run</button>
     <button id="fold" aria-expanded="true">Collapse</button>
   </div>
   <div id="details">
-    <aside hidden id="pool">
-      <div class="bar"><b>Workers</b><span id="processed"></span></div>
-      <progress id="bar"></progress>
+    <section hidden id="pool" aria-label="Worker activity">
+      <ol class="flow" id="steps" aria-label="Pipeline stages"></ol>
+      <dl id="metrics">
+        <div><dt>Repositories</dt><dd id="planned"></dd></div>
+        <div><dt>Archived</dt><dd id="archived"></dd></div>
+        <div><dt>Failed</dt><dd id="failures"></dd></div>
+        <div><dt>In progress</dt><dd id="cloning"></dd></div>
+        <div><dt>Remaining</dt><dd id="remaining"></dd></div>
+      </dl>
+      <div class="bar" id="worker-heading">
+        <h2>Workers</h2><span id="pool-count" class="count"></span>
+        <span id="busy" class="badge"></span><span id="processed"></span>
+      </div>
+      <progress id="bar" aria-label="Repositories processed"></progress>
       <div id="workers"></div>
-    </aside>
+    </section>
     <div id="terminal">
       <div class="tools">
         <b>Console</b>
@@ -70,14 +90,26 @@
       <div class="foot"><span id="connection"></span><span id="counter"></span></div>
     </div>
   </div>
+  <div id="capsule" hidden></div>
   <details id="location" hidden><summary>Run folder</summary><div id="path"></div></details>
 </section>
-<div class="bar library">
+<div id="library" class="bar library">
   <h1>Robots</h1><span id="total"></span>
   <input type="search" id="search" placeholder="Find a robot or task" aria-label="Find a robot or task">
   <button id="refresh">Refresh</button>
 </div>
 <p id="skipped"></p>
+<div id="empty" hidden>
+  <svg viewBox="0 0 200 84" width="200" height="84" fill="none" aria-hidden="true">
+    <path d="M26 42h148M100 42C60 42 80 12 50 12H26m74 30c-40 0-20 30-50 30H26m74-30c40 0 20-30 50-30h24m-74 30c40 0 20 30 50 30h24" stroke="#3677ac" stroke-width="1.5"/>
+    <g fill="#5fcfff"><circle cx="26" cy="12" r="3"/><circle cx="26" cy="42" r="3"/><circle cx="26" cy="72" r="3"/><circle cx="174" cy="12" r="3"/><circle cx="174" cy="42" r="3"/><circle cx="174" cy="72" r="3"/></g>
+    <rect x="73" y="15" width="54" height="54" rx="14" fill="#102d48" stroke="#46b6ff"/>
+    <path d="m95 32 15 10-15 10z" fill="#82e5ff"/>
+  </svg>
+  <h2>Add your first robot</h2>
+  <div>Choose a source to bring its tasks into your library.</div>
+  <div class="bar"><button value="local">Local folder</button><button value="github">GitHub</button><button value="bundle">RCC bundle</button></div>
+</div>
 <div id="robots"></div>
 </main>
 <template id="card">
@@ -89,10 +121,20 @@
     <details><summary></summary><div class="devTasks"></div></details>
   </article>
 </template>
+<template id="worker">
+  <button type="button" class="worker" title="Filter console by worker">
+    <span class="bar"><strong></strong><span class="badge"></span></span>
+    <span class="repo"></span>
+    <span class="history" aria-hidden="true"></span>
+    <span class="bar stats"><span class="finished"></span><span class="errors"></span><span class="logs">Logs ↘</span></span>
+  </button>
+</template>
 <template id="archive">
   <form class="pipeline">
+    <ol class="flow" aria-label="Pipeline preview"></ol>
     <b>Archive repositories</b>
     <input name="org" aria-label="GitHub user or organization" placeholder="GitHub user or organization" required maxlength="39" pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,38}">
+    <label><input type="checkbox" name="jatt"> Create JATT capsule after archiving</label>
     <div class="bar">
       <label>Workers <input name="workers" type="number" min="1" max="16" value="4" required></label>
       <button class="run">Run pipeline</button>

@@ -3,10 +3,11 @@
 import json
 import os
 import re
-import signal
 import subprocess
 import threading
 import uuid
+
+from runner.processes import stop_group
 
 ORG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 
@@ -25,20 +26,29 @@ class Pipeline:
         self.finished = self.cancelled = False
         self.report = self.error = None
         self.stage = "starting"
+        self.capsule = None
+        self.jatt_error = False
         self.workers = {}
         self.total = 0
+        self.jatt = False
+        self.stop_lock = threading.Lock()
 
-    def start(self, org, workers):
+    def start(self, org, workers, *, jatt=False):
         if not ORG_RE.fullmatch(org):
             raise ValueError("Enter a GitHub user or organization.")
+        self.jatt = jatt
         self.run_dir.mkdir(parents=True)
         self.env = {k: v for k, v in os.environ.items()
                     if k != "FRB_INPUT_FILE" and not k.startswith("RC_WORKITEM_")}
         self.env.update(FRB_ORG=org, FRB_RUN_ID=self.run_id, FRB_MAX_WORKERS=str(workers),
-                        FRB_LIVE_CONSOLE="1", FRB_STATE_DIR=str(self.run_dir.parent.parent))
+                        PYTHONUNBUFFERED="1", FRB_LIVE_CONSOLE="1", FRB_STATE_DIR=str(self.run_dir.parent.parent))
+        # Fetch Repos JATT runs the pipeline itself for a fresh run ID, then packs
+        # its reconciled report. Keep both phases in one cancellable process group.
+        command = ([self.env.get("RCC") or "rcc", "run", "-s", "robot-runner-target", "-t", "JATT", "--silent"]
+                   if jatt else ["bash", "scripts/run_pipeline.sh"])
         with (self.run_dir / "assistant-pipeline.log").open("wb") as out:
             self.proc = subprocess.Popen(
-                ["bash", "scripts/run_pipeline.sh"], cwd=self.root, env=self.env,
+                command, cwd=self.root, env=self.env,
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         threading.Thread(target=self._wait, daemon=True).start()
         return self
@@ -46,13 +56,23 @@ class Pipeline:
     def _wait(self):
         try:
             code = self.proc.wait()
-            if self.cancelled:
+            with self.stop_lock:
+                cancelled = self.cancelled
+            if cancelled and not (self.run_dir / "final/report.json").is_file():
                 with (self.run_dir / "assistant-pipeline.log").open("ab") as out:
                     subprocess.run([self.env.get("RCC") or "rcc", "run", "-t", "Reporter", "--silent"],
                                    cwd=self.root, env=self.env, stdout=out, stderr=subprocess.STDOUT,
                                    timeout=900)
             self.report = json.loads((self.run_dir / "final/report.json").read_text())
-            if code and self.report.get("success"):
+            if (self.jatt and not cancelled and self.report.get("complete")
+                    and (self.report.get("success") or self.env.get("FRB_REQUIRE_SUCCESS") != "1")):
+                haul = self.report.get("jatt", {}).get("haul")
+                if code or not haul or not (self.run_dir / haul).is_file():
+                    self.jatt_error = True
+                    self.error = "JATT did not produce a capsule."
+                else:
+                    self.capsule = str(self.run_dir / haul)
+            elif code and not self.cancelled and self.report.get("success"):
                 self.error = f"Pipeline exited with {code}"
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             self.error = str(exc)
@@ -60,43 +80,43 @@ class Pipeline:
             self.finished = True
 
     def cancel(self):
-        if self.proc.poll() is None:
-            self.cancelled = True
-            try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        with self.stop_lock:
+            if not self.cancelled and self.proc.poll() is None:
+                self.cancelled = True
+                stop_group(self.proc)
 
     def observe(self, source, line):
         # Use the same incremental stream as the console. No queue or SDK access.
         if source == "pipeline" and line.startswith("==> ["):
             stage = line.partition("] ")[2].split()
             if stage:
-                self.stage = stage[0]
+                self.stage = "jatt" if self.jatt and stage[0] == "done" else stage[0]
             for word in stage:
                 if word.startswith("pending=") and word[8:].isdigit():
                     self.total = int(word[8:])
-        if not source.startswith("worker-"):
+        if not re.fullmatch(r"worker-\d+", source):
             return
-        worker = self.workers.setdefault(source, dict(worker=source, repo=None, done=0, failed=0, starting=True))
+        worker = self.workers.setdefault(source, dict(worker=source, repo=None, last=None, done=0,
+                                                      failed=0, starting=True, recent=[]))
         message = line.removeprefix(f"[{source}] ")
         repo, _, action = message.partition(" - ")
         if action == "processing":
             worker.update(repo=repo, starting=False)
         elif action.startswith(("archived", "failed")):
-            worker["done" if action.startswith("archived") else "failed"] += 1
-            worker.update(repo=None, starting=False)
+            result = "done" if action.startswith("archived") else "failed"
+            worker[result] += 1
+            worker.update(repo=None, last=repo, starting=False,
+                          recent=worker["recent"][-23:] + [dict(repo=repo, result=result)])
         elif "queue drained" in message:
             worker.update(repo=None, starting=False)
 
     def snapshot(self):
         workers = [dict(w) for w in self.workers.copy().values()]
+        workers.sort(key=lambda w: int(w["worker"].split("-")[-1]))
         counts = (self.report or {}).get("counts", {})
         return dict(finished=self.finished, stage="done" if self.finished else self.stage,
                     total=counts.get("accepted", self.total), workers=workers,
                     finished_items=counts.get("succeeded", 0) + counts.get("failed", 0) if counts else
                     sum(w["done"] + w["failed"] for w in workers),
+                    jatt=self.jatt, capsule=self.capsule, jatt_error=self.jatt_error,
                     report=self.report, error=self.error, cancelled=self.cancelled, run_dir=str(self.run_dir))
