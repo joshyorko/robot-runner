@@ -11,10 +11,11 @@ let rows = [], following = true;
 const error = e => $('error').textContent = e.message;
 
 async function request(path, body) {
+  const upload = body instanceof File;
   const res = await fetch('/' + path, {
     method: body ? 'POST' : 'GET',
-    headers: {'Content-Type': 'application/json', 'X-Runner-Key': key},
-    body: body && JSON.stringify(body),
+    headers: {'Content-Type': upload ? 'application/octet-stream' : 'application/json', 'X-Runner-Key': key},
+    body: upload ? body : body && JSON.stringify(body),
     signal: path.startsWith('stream') ? stream.signal : undefined
   });
   if (res.status === 403) throw Error('Open the link printed by RCC to reconnect.');
@@ -45,10 +46,10 @@ function filterRobots() {
 }
 
 function library(data) {
-  $('folder').value = data.folder;
+  $('error').textContent = '';
   $('skipped').textContent = data.skipped.length ? 'Could not read tasks in ' + data.skipped.join(', ') :
     !data.robots.length ?
-      'No robots found. Choose a folder containing robot.yaml or robot folders.' : '';
+      'Your library is empty. Select Add robot to get started.' : '';
   $('robots').replaceChildren();
   for (const item of data.robots) {
     const card = $('card').content.firstElementChild.cloneNode(true);
@@ -58,6 +59,15 @@ function library(data) {
     const location = card.querySelector('.location');
     location.textContent = item.path;
     location.title = item.path;
+    card.dataset.path = item.path;
+    card.querySelector('.origin span').textContent = {local:'Local folder', github:'GitHub', bundle:'RCC bundle'}[item.kind]
+      + (item.ref ? ' · ' + item.ref : '');
+    const remove = card.querySelector('.remove');
+    remove.setAttribute('aria-label', 'Remove ' + item.name + ' from library');
+    remove.onclick = () => {
+      if (confirm('Remove ' + item.name + ' from your library? Files will stay on disk.'))
+        updateLibrary('library/remove?path=' + encodeURIComponent(item.path), 'Removed ' + item.name + ' from library.');
+    };
     card.querySelector('details').hidden = !item.devTasks.length;
     card.querySelector('summary').textContent = 'Developer · ' + item.devTasks.length;
     if (item.guided) {
@@ -291,14 +301,79 @@ $('save').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 $('search').oninput = filterRobots;
-$('refresh').onclick = () => $('load').requestSubmit();
-$('load').onsubmit = async e => {
-  e.preventDefault();
-  $('error').textContent = '';
-  try {
-    const res = await request('library?folder=' + encodeURIComponent($('folder').value), {});
-    library(await res.json());
-  } catch (e) { error(e); }
+const dialog = $('dialog');
+const form = $('add-form');
+const choices = [...form.querySelectorAll('.choices button')];
+let kind = 'local', saving = false;
+
+function choose(next) {
+  kind = next;
+  for (const button of choices) {
+    const selected = button.value === kind;
+    button.setAttribute('aria-pressed', String(selected));
+    const panel = $(button.value);
+    panel.hidden = !selected;
+    for (const field of panel.querySelectorAll('input')) field.disabled = !selected;
+  }
+  $('submit').textContent = {local:'Add robot', github:'Pull robot', bundle:'Import bundle'}[kind];
+}
+for (const button of choices) button.onclick = () => {
+  $('add-error').textContent = '';
+  choose(button.value);
 };
+$('add').onclick = () => {
+  form.reset();
+  $('add-error').textContent = '';
+  choose('local');
+  dialog.showModal();
+  $('folder').focus();
+};
+$('cancel').onclick = () => dialog.close();
+dialog.oncancel = e => { if (saving) e.preventDefault(); };
+$('file').onchange = () => { if ($('file').files.length) $('bundle-path').value = ''; };
+$('bundle-path').oninput = () => { $('file').value = ''; };
+
+form.onsubmit = async e => {
+  e.preventDefault();
+  if (saving) return;
+  const file = kind === 'bundle' && $('file').files[0];
+  const source = $({local:'folder', github:'repository', bundle:'bundle-path'}[kind]).value.trim();
+  if (!file && !source) {
+    $('add-error').textContent = 'Choose a file or enter a source.';
+    return;
+  }
+  saving = true;
+  $('submit').textContent = {local:'Adding…', github:'Pulling…', bundle:'Unpacking…'}[kind];
+  for (const field of form.elements) field.disabled = true;
+  const previous = new Set([...$('robots').children].map(card => card.dataset.path));
+  try {
+    const res = file ? await request('library/bundle?filename=' + encodeURIComponent(file.name), file)
+      : await request('library/add', {kind, source, ref:kind === 'github' ? $('ref').value.trim() : ''});
+    const data = await res.json();
+    const added = data.robots.filter(r => !previous.has(r.path));
+    $('search').value = '';
+    library(data);
+    $('notice').textContent = !added.length ? 'Already in your library.' :
+      added.length === 1 ? 'Added ' + added[0].name : 'Added ' + added.length + ' robots';
+    dialog.close();
+    const card = [...$('robots').children].find(c => !previous.has(c.dataset.path));
+    card?.scrollIntoView({block:'nearest'});
+  } catch (e) {
+    $('add-error').textContent = e.message;
+  } finally {
+    saving = false;
+    for (const field of form.elements) field.disabled = false;
+    choose(kind);
+  }
+};
+
+async function updateLibrary(path, message = '') {
+  try {
+    const res = await request(path, {});
+    library(await res.json());
+    $('notice').textContent = message;
+  } catch (e) { error(e); }
+}
+$('refresh').onclick = () => updateLibrary('library');
 request('library').then(res => res.json()).then(library).catch(error);
 watch();

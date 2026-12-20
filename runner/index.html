@@ -7,8 +7,39 @@
 <main>
 <header>
   <div class="brand"><span class="logo" aria-hidden="true">›_</span> Robot Runner</div>
-  <form id="load"><input id="folder" aria-label="Local robot folder" required placeholder="Path to a robot or folder of robots"><button>Load folder</button></form>
+  <button class="primary" id="add">+ Add robot</button>
 </header>
+<dialog id="dialog" aria-labelledby="add-title">
+  <form id="add-form">
+    <h1 id="add-title">Add robot</h1>
+    <div class="choices" role="group" aria-label="Robot source">
+      <button type="button" value="local" aria-pressed="true">Local folder</button>
+      <button type="button" value="github" aria-pressed="false">GitHub</button>
+      <button type="button" value="bundle" aria-pressed="false">RCC bundle</button>
+    </div>
+    <div id="local">
+      <label>Folder path<input id="folder" placeholder="~/robots/my-robot" required></label>
+      <small>Choose a robot or a folder of robots. Runner looks one level down.</small>
+    </div>
+    <div id="github" hidden>
+      <label>GitHub repository<input id="repository" placeholder="owner/repo or https://github.com/owner/repo" required disabled></label>
+      <label>Branch, tag or commit (optional)<input id="ref" placeholder="Default branch" disabled></label>
+      <small>Downloads a local copy. For private repos, set up Git credentials on this machine.</small>
+    </div>
+    <div id="bundle" hidden>
+      <label>Choose an RCC bundle<input type="file" id="file" disabled></label>
+      <label>Or enter a local file path<input id="bundle-path" placeholder="~/Downloads/my-robot.py" disabled></label>
+      <small>RCC extracts the project files. The first run builds the environment from the robot's configuration.</small>
+    </div>
+    <small>Only add robots you trust. Tasks run with your permissions when you press Run.</small>
+    <p id="add-error" role="alert"></p>
+    <div class="bar">
+      <button type="button" id="cancel">Cancel</button>
+      <button class="primary" id="submit">Add robot</button>
+    </div>
+  </form>
+</dialog>
+<p id="notice" role="status"></p>
 <p id="error" role="alert"></p>
 <section id="monitor" hidden>
   <div class="bar">
@@ -53,6 +84,7 @@
   <article>
     <div class="bar"><h2></h2><span class="count"></span></div>
     <small class="location"></small>
+    <div class="bar origin"><span></span><button class="remove">Remove</button></div>
     <div class="tasks"></div>
     <details><summary></summary><div class="devTasks"></div></details>
   </article>

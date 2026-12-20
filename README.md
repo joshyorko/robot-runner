@@ -19,12 +19,34 @@ Open the private file link printed in the terminal if the browser doesn't open
 automatically. Keep that terminal open. Closing a tab leaves the run active.
 Press Ctrl+C in the terminal to shut down Runner and stop the active run.
 
-Choose **Load folder** to list a project or a folder of projects. To start with
-a specific library, run `ROBOT_FOLDER=/path/to/robots rcc run -t Runner`.
-Runner reads `robot.yaml` in the chosen folder and its immediate children.
-It skips itself, hidden children and symlink entries. By default it looks for
-a containing or sibling `robots` directory, then a sibling `fetch-repos-bot`
-checkout, then projects under this directory.
+## Add a robot
+
+Select **+ Add robot**. Adding reads task names. Choose **Run** separately to
+execute a task.
+
+- **Local folder** accepts a path such as `~/robots` or `~/robots/invoices`.
+  Runner finds `robot.yaml` in that folder and its immediate children, skipping
+  itself, hidden children and symlink entries. Local robots run in place.
+- **GitHub** accepts `owner/repository` or its HTTPS URL. Leave the revision
+  blank for the default branch, or enter a branch, tag or full commit SHA.
+  Runner uses `rcc pull` and falls back to a shallow Git checkout if RCC fails.
+  For private repositories, configure Git credentials on this machine.
+  Keep credentials out of the URL.
+- **RCC bundle** accepts a file made by `rcc robot bundle`. Choose a file up to
+  1 GiB or enter its local path for any size. Runner uses `rcc robot unpack`
+  to extract the project. Tasks use the usual RCC environment resolution from
+  the manifest. This workflow does not import the embedded Holotree environment.
+
+**Refresh** rescans saved folders on disk. Adding the same repository and
+revision or the same bundle reuses its local copy. To track upstream changes,
+add a local Git checkout you maintain. **Remove** takes a robot out of the
+library and leaves its files in place.
+
+Runner stores the library and imported projects under
+`$XDG_DATA_HOME/robot-runner` (default `~/.local/share/robot-runner`). On first
+launch it looks for a containing or sibling `robots` directory, then a sibling
+`fetch-repos-bot` checkout, then projects under this directory. To select a
+different starting folder, use `ROBOT_FOLDER=/path/to/robots rcc run -t Runner`.
 
 ## Tasks and output
 
@@ -41,7 +63,7 @@ checkout, then projects under this directory.
 
 ## Optional Fetch Repos support
 
-Load a current [Fetch Repos Bot](https://github.com/joshyorko/fetch-repos-bot)
+Add a current [Fetch Repos Bot](https://github.com/joshyorko/fetch-repos-bot)
 checkout. **Run pipeline** invokes its own `scripts/run_pipeline.sh`. Runner
 follows the stage and worker logs and reads the final report. Select a worker
 to filter its messages, or switch from **Activity** to **Full log** for diagnostics.

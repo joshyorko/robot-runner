@@ -6,12 +6,10 @@
 * {box-sizing:border-box}
 body {background:var(--base);color:#f4f4f5;margin:0;font:14px/1.45 system-ui,sans-serif}
 main {max-width:1440px;margin:auto;padding:0 clamp(14px,3vw,48px) 40px}
-header,.bar,.brand,#load,.tools,.foot,.task,label {display:flex;align-items:center;gap:10px}
+header,.bar,.brand,.tools,.foot,.task,label {display:flex;align-items:center;gap:10px}
 header {justify-content:space-between;flex-wrap:wrap;border-bottom:1px solid var(--edge);padding:18px 0}
 .brand {font-size:18px;font-weight:680;letter-spacing:-.04em}
 .logo {background:#183c32;color:var(--green);border:1px solid #27624d;font:700 20px var(--mono);padding:4px 6px;border-radius:8px}
-#load {flex:1;max-width:650px;min-width:0}
-#folder {flex:1;font:12px var(--mono)}
 button,input,select {font:inherit;font-size:13px;color:inherit;min-width:0;background:#17181b;border:1px solid #41434b;border-radius:6px;padding:7px 10px}
 button {background:#28292e;font-weight:550;cursor:pointer;white-space:nowrap}
 button:hover,summary:hover {background:#34363e;color:white}
@@ -84,7 +82,6 @@ progress {width:100%;accent-color:var(--green);height:7px}
   #pool {width:100%;max-height:145px;padding:8px 12px}
   #workers {display:flex;gap:12px;overflow:auto}
   #workers button {min-width:125px}
-  #load {flex-basis:100%}
   .line {grid-template-columns:60px 1fr;gap:0 6px;font-size:12px}
   .line div {grid-column:1/-1}
   .tools b {display:none}
@@ -92,3 +89,23 @@ progress {width:100%;accent-color:var(--green);height:7px}
   #search {width:130px;flex-grow:1}
 }
 @media(max-width:670px){#robots{grid-template-columns:1fr}}
+
+button.primary {background:var(--green);color:#10251d;border-color:transparent;padding:8px 14px}
+button.primary:hover {background:#91edc6}
+dialog {width:min(460px,94vw);background:var(--panel);border:1px solid #42454c;border-radius:14px;padding:22px}
+dialog::backdrop {background:#090a0cd9}
+#add-form {display:grid;gap:16px;min-width:0}
+#add-form>* {min-width:0}
+#add-form .bar {justify-content:flex-end}
+#add-form label {display:grid;gap:5px;font-weight:550;grid-template-columns:minmax(0,1fr)}
+#add-form input {font-weight:400;padding:9px}
+#add-form label+label {margin-top:12px}
+#add-form small,.origin {color:var(--dim);font-size:12px}
+#add-form div small {display:block;margin-top:8px}
+.choices {display:flex;gap:4px;background:var(--base);padding:4px;border-radius:8px}
+.choices button {flex:1;background:transparent;border-color:transparent;padding-inline:3px;white-space:normal}
+.choices [aria-pressed=true] {background:#253d34;color:var(--green);border-color:#365e4c}
+.origin {margin:-6px 0 10px;overflow-wrap:anywhere}
+.remove {padding:3px 5px;background:transparent;border:0;color:var(--dim);font-size:12px}
+.remove:hover {color:#ffafaf}
+#notice {color:var(--green)}

@@ -10,13 +10,15 @@ import threading
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from runner import Session, catalog, default_folder
+from runner import Session, default_folder
+from runner.library import Library
 
 
 class Selection(BaseModel):
@@ -27,9 +29,16 @@ class Selection(BaseModel):
     workers: int = 4
 
 
-def create_app(origin, key, folder):
+class Source(BaseModel):
+    kind: Literal["local", "github", "bundle"]
+    source: str
+    ref: str = ""
+
+
+def create_app(origin, key, folder, home=None):
     session = Session()
-    library = catalog(folder)
+    library = Library(folder, home)
+    importing = asyncio.Lock()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -63,20 +72,48 @@ def create_app(origin, key, folder):
 
     @app.get("/library")
     async def read_library():
-        return library
+        return library.current
+
+    async def change(operation, *args):
+        try:
+            return await asyncio.to_thread(operation, *args)
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(400, "Check the path, permissions and installed tools.") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/library")
-    async def load(folder: str):
-        nonlocal library
-        try:
-            library = catalog(folder)
-        except (OSError, ValueError, RuntimeError) as exc:
-            raise HTTPException(400, "Cannot read that folder.") from exc
-        return library
+    async def load(folder: str = ""):
+        return await change(library.update, "add" if folder else "refresh", folder)
+
+    @app.post("/library/add")
+    async def add(item: Source):
+        value = item.source.strip()
+        if item.kind == "local":
+            return await change(library.update, "add", value)
+        async with importing:
+            return await change(library.import_robot, item.kind, value, item.ref.strip())
+
+    @app.post("/library/bundle")
+    async def upload(request: Request, filename: str):
+        async with importing:
+            with tempfile.NamedTemporaryFile(dir=library.home) as bundle:
+                async for chunk in request.stream():
+                    if bundle.tell() + len(chunk) > 1024 ** 3:
+                        raise HTTPException(413, "For bundles over 1 GiB, enter the local file path.")
+                    bundle.write(chunk)
+                bundle.flush()
+                return await change(library.import_robot, "bundle", bundle.name, "", filename)
+
+    @app.post("/library/remove")
+    async def remove(path: str):
+        if not any(r["path"] == path for r in library.current["robots"]):
+            raise HTTPException(400, "Refresh the library and choose a listed robot.")
+        return await change(library.update, "remove", path)
 
     @app.post("/start")
     async def start(selection: Selection):
-        robot = next((r for r in library["robots"] if r["path"] == selection.path), None)
+        robot = next((r for r in library.current["robots"] if r["path"] == selection.path), None)
         if not robot:
             raise HTTPException(400, "Reload the robot folder.")
         try:

@@ -1,0 +1,157 @@
+"""Per-user library. Import source into private directories, never over a checkout."""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+from runner import catalog
+
+
+def data_dir():
+    base = os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share"
+    return Path(base).expanduser().resolve() / "robot-runner"
+
+
+def github(source, ref):
+    match = re.fullmatch(r"(?:https://github\.com/)?([\w-]+/[\w.-]+?)(?:\.git)?/?", source, re.ASCII)
+    if not match or match[1].split("/")[1] in (".", ".."):
+        raise ValueError("Use owner/repository or a GitHub HTTPS URL without credentials.")
+    if ref and (not re.fullmatch(r"[\w][\w./-]*", ref, re.ASCII) or ".." in ref):
+        raise ValueError("Check the branch, tag or commit.")
+    return match[1]
+
+
+def run_import(command):
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=180,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Import timed out after three minutes. Check the source and retry.") from exc
+
+
+def pull(repo, ref, stage):
+    base = "https://github.com/" + repo
+    # Give RCC a direct archive URL so it cannot silently substitute another branch.
+    dest = stage / "archive"
+    result = run_import([os.getenv("RCC") or "rcc", "pull", "--directory", str(dest),
+                         f"{base}/archive/{ref or 'HEAD'}.zip"])
+    if result.returncode == 0:
+        return dest
+    # RCC 18.20.2 can reject GitHub's top-level ZIP prefix while flattening it.
+    # Git also supports private repositories through the user's credential helper.
+    dest = stage / "checkout"
+    remote = base + ".git"
+    if ref and re.fullmatch(r"[a-fA-F0-9]{40}", ref):
+        commands = [["git", "init", "-q", str(dest)],
+                    ["git", "-C", str(dest), "fetch", "--depth=1", remote, ref],
+                    ["git", "-C", str(dest), "checkout", "--detach", "FETCH_HEAD"]]
+    else:
+        branch = ["--branch", ref] if ref else []
+        commands = [["git", "clone", "--depth=1", *branch, "--", remote, str(dest)]]
+    for command in commands:
+        if run_import(command).returncode:
+            raise ValueError("Couldn't pull the repository. Check Git access, name and revision.")
+    return dest
+
+
+class Library:
+    def __init__(self, folder, home=None):
+        self.folder = str(Path(folder).expanduser().resolve())
+        self.home = home or data_dir()
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.file = self.home / "library.json"
+        self.update("startup")
+
+    def import_robot(self, kind, source, ref="", filename=""):
+        if kind == "github":
+            repo = github(source, ref)
+            name = repo.split("/")[1]
+            identity = f"github:{repo.lower()}@{ref}"
+        else:
+            bundle = Path(source).expanduser().resolve()
+            if not bundle.is_file():
+                raise ValueError("Choose an existing RCC bundle file.")
+            name = Path(filename or bundle.name).stem
+            with bundle.open("rb") as stream:
+                identity = "bundle:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        name = re.sub(r"[^\w.-]", "-", name).strip(".")[:100] or "robot"
+        parent = self.home / "imports" / hashlib.sha256(identity.encode()).hexdigest()[:24]
+        if parent.is_dir():
+            for saved in parent.iterdir():
+                if saved.is_dir() and not saved.is_symlink():
+                    return self.update("add", str(saved), kind, ref)
+        with tempfile.TemporaryDirectory(dir=self.home) as tmp:
+            stage = Path(tmp)
+            if kind == "github":
+                project = pull(repo, ref, stage)
+            else:
+                project = stage / "project"
+                result = run_import([os.getenv("RCC") or "rcc", "robot", "unpack",
+                                     "--bundle", str(bundle), "--output", str(project)])
+                if result.returncode:
+                    raise ValueError("RCC couldn't unpack this file. Choose a bundle made with rcc robot bundle.")
+            if not catalog(project)["robots"]:
+                raise ValueError("No runnable robot.yaml found in the project or its immediate folders.")
+            parent.mkdir(parents=True, exist_ok=True)
+            target = parent / name
+            if target.exists():
+                raise ValueError(f"Already downloaded. Add the existing local folder at {target}")
+            project.rename(target)
+        return self.update("add", str(target), kind, ref)
+
+    def update(self, action="refresh", path="", kind="local", ref=""):
+        # Serialize only catalog changes, never a network pull or an active task.
+        with (self.home / "library.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            save = not self.file.exists()
+            if not save:
+                state = json.loads(self.file.read_text())
+            else:
+                state = {"sources": {}, "hidden": []}
+            sources = state["sources"]
+            hidden = set(state["hidden"])
+            if action == "startup" and (save or os.getenv("ROBOT_FOLDER")):
+                if self.folder not in sources:
+                    sources[self.folder] = {"kind": "local", "ref": ""}
+                    save = True
+            if action == "add":
+                if not path.strip():
+                    raise ValueError("Enter a robot folder.")
+                path = str(Path(path).expanduser().resolve())
+                try:
+                    added = catalog(path)
+                except (OSError, RuntimeError) as exc:
+                    raise ValueError("Cannot read that folder.") from exc
+                if not added["robots"]:
+                    raise ValueError("No runnable robot.yaml found here or one folder down.")
+                sources.setdefault(path, {"kind": kind, "ref": ref})
+                hidden.difference_update(r["path"] for r in added["robots"])
+            elif action == "remove":
+                hidden.add(path)
+            robots, skipped = {}, []
+            for root, meta in list(sources.items()):
+                try:
+                    found = added if action == "add" and root == path else catalog(root)
+                except (OSError, RuntimeError, ValueError):
+                    skipped.append(root)
+                    continue
+                skipped.extend(found["skipped"])
+                for item in found["robots"]:
+                    robots[item["path"]] = {**item, **meta}
+                if action == "remove" and found["robots"] and all(
+                        r["path"] in hidden for r in found["robots"]):
+                    del sources[root]
+            state["hidden"] = sorted(hidden)
+            if save or action in ("add", "remove"):
+                with tempfile.NamedTemporaryFile("w", dir=self.home, delete=False) as out:
+                    json.dump(state, out)
+                os.replace(out.name, self.file)
+            self.current = dict(folder=self.folder, skipped=skipped,
+                                robots=[r for p, r in robots.items() if p not in hidden])
+            return self.current

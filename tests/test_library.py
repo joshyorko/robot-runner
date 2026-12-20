@@ -1,0 +1,119 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from runner.__main__ import create_app
+
+
+class LibraryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "data"
+        self.first = self.root / "initial"
+        self.robot(self.first)
+        self.client = self.connect()
+
+    def connect(self):
+        app = create_app("http://testserver", "test", self.first, self.home)
+        return TestClient(app, headers={"X-Runner-Key": "test"})
+
+    def robot(self, path):
+        path.mkdir(parents=True)
+        (path / "robot.yaml").write_text("tasks: {Hello: {shell: python hello.py}}\n")
+        return subprocess.CompletedProcess([], 0)
+
+    def add(self, kind, source, ref=""):
+        return self.client.post("/library/add", json=dict(kind=kind, source=str(source), ref=ref))
+
+    def test_persistent_discovery_and_remove_without_deleting(self):
+        folder = self.root / "more robots"
+        local = folder / "second"
+        self.robot(local)
+        self.assertEqual(len(self.add("local", folder).json()["robots"]), 2)
+        self.assertEqual(len(self.add("local", local).json()["robots"]), 2)
+        self.robot(folder / "third")
+        self.assertEqual(len(self.client.post("/library").json()["robots"]), 3)
+        self.client.post("/library/remove", params={"path": str(local)}).raise_for_status()
+        self.assertTrue((local / "robot.yaml").exists())
+        current = self.connect().get("/library").json()["robots"]
+        self.assertEqual([r["name"] for r in current], ["initial", "third"])
+        self.assertEqual(len(self.add("local", local).json()["robots"]), 3)
+
+    def test_explicit_start_folder_extends_existing_library(self):
+        other = self.root / "different"
+        self.robot(other)
+        with patch.dict("os.environ", {"ROBOT_FOLDER": str(other)}):
+            create_app("http://testserver", "test", other, self.home)
+        self.assertEqual([r["name"] for r in self.connect().get("/library").json()["robots"]],
+                         ["initial", "different"])
+
+    def test_failed_add_is_not_saved(self):
+        saved = (self.home / "library.json").read_bytes()
+        for path in (self.root / "missing", self.home):
+            self.assertEqual(self.add("local", path).status_code, 400)
+        with patch("runner.library.run_import") as run:
+            for source in ["https://secret@github.com/user/repo", "file:///tmp/project", "user/.."]:
+                self.assertEqual(self.add("github", source).status_code, 400)
+            self.assertEqual(self.add("github", "user/repo", "--help").status_code, 400)
+            run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 1)
+            self.assertEqual(self.add("bundle", self.first / "robot.yaml").status_code, 400)
+        self.assertEqual((self.home / "library.json").read_bytes(), saved)
+
+    def test_rcc_pull_preserves_ref_and_reuses_checkout(self):
+        def pull(args):
+            self.assertEqual(args[1:3], ["pull", "--directory"])
+            self.assertEqual(args[4], "https://github.com/user/repo/archive/feature/demo.zip")
+            return self.robot(Path(args[3]))
+
+        with patch("runner.library.run_import", side_effect=pull) as run:
+            response = self.add("github", "https://github.com/user/repo.git", "feature/demo")
+            saved = response.json()["robots"][-1]
+            self.assertEqual(saved["name"], "repo")
+            self.assertEqual(saved["ref"], "feature/demo")
+            self.assertEqual(self.add("github", "user/repo", "feature/demo").json(), response.json())
+            self.assertEqual(run.call_count, 1)
+        self.assertEqual(self.connect().get("/library").json()["robots"][-1], saved)
+
+    def test_git_fallback_keeps_branch_and_discards_partial_archive(self):
+        def import_repo(args):
+            if args[1] == "pull":
+                self.robot(Path(args[3]) / "partial")
+                return subprocess.CompletedProcess([], 1)
+            self.assertEqual(args[:-1], ["git", "clone", "--depth=1", "--branch", "v2", "--",
+                                         "https://github.com/user/repo.git"])
+            return self.robot(Path(args[-1]))
+
+        with patch("runner.library.run_import", side_effect=import_repo):
+            robots = self.add("github", "user/repo", "v2").json()["robots"]
+        self.assertEqual([r["name"] for r in robots], ["initial", "repo"])
+        self.assertFalse(list(self.home.rglob("partial")))
+
+    def test_upload_and_bundle_path_share_one_copy(self):
+        def unpack(args):
+            self.assertEqual(args[1:4], ["robot", "unpack", "--bundle"])
+            self.assertEqual(Path(args[4]).read_bytes(), b"bundle")
+            return self.robot(Path(args[6]))
+
+        bundle = self.root / "another.py"
+        bundle.write_bytes(b"bundle")
+        with patch("runner.library.run_import", side_effect=unpack) as run:
+            result = self.client.post("/library/bundle", params={"filename": "../../my robot.py"},
+                                      content=b"bundle")
+            self.assertEqual(result.json(), self.add("bundle", bundle).json())
+            self.assertEqual(run.call_count, 1)
+        robot = result.json()["robots"][-1]
+        self.assertEqual(robot["kind"], "bundle")
+        self.assertTrue(Path(robot["path"]).is_relative_to(self.home / "imports"))
+        self.assertFalse(Path(run.call_args.args[0][4]).exists())
+
+    def test_mutations_need_session_key(self):
+        self.client.headers.clear()
+        for route in ["add", "remove", "bundle"]:
+            self.assertEqual(self.client.post("/library/" + route).status_code, 403)
