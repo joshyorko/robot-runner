@@ -234,23 +234,27 @@ function renderOutputs(s, failed) {
       }
       outputs.append(message);
     }
-    for (const [label,path] of [['Output folder',s.output],['Archive ZIP',s.zip],['JATT capsule',s.capsule],['Run folder',s.path]]) {
-      if (!path) continue;
-      const row = element('div','','bar');
-      const copy = element('button','Copy path');
-      copy.onclick = async () => {
-        try { await navigator.clipboard.writeText(path); copy.textContent = 'Copied'; }
-        catch { copy.textContent = 'Select path to copy'; }
-      };
-      const value = element('code',path);
-      value.title = path;
-      value.tabIndex = 0;
-      copy.setAttribute('aria-label','Copy path for ' + label);
-      row.append(element('b',label),value,copy);
-      outputs.append(row);
-    }
+    appendPaths(outputs, s);
   }
   outputs.hidden = !outputs.children.length;
+}
+
+function appendPaths(outputs, s) {
+  for (const [label,path] of [['Output folder',s.output],['Archive ZIP',s.zip],['JATT capsule',s.capsule],['Run folder',s.path]]) {
+    if (!path) continue;
+    const row = element('div','','bar');
+    const copy = element('button','Copy path');
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(path); copy.textContent = 'Copied'; }
+      catch { copy.textContent = 'Select path to copy'; }
+    };
+    const value = element('code',path);
+    value.title = path;
+    value.tabIndex = 0;
+    copy.setAttribute('aria-label','Copy path for ' + label);
+    row.append(element('b',label),value,copy);
+    outputs.append(row);
+  }
 }
 
 function flow(node, s) {
@@ -282,10 +286,7 @@ function flow(node, s) {
       button.value = key === 'jatt' ? 'pipeline' : key;
       button.title = 'Open ' + label + ' logs';
       button.setAttribute('aria-label',label + ' · ' + caption + ' · View logs');
-      button.onclick = () => {
-        $('view').value = 'full';
-        navigate('terminal', {source:button.value});
-      };
+      button.onclick = () => navigate('terminal', {source:button.value, view:'full'});
       step.append(button);
     }
     return step;
@@ -413,6 +414,12 @@ function display(batch) {
   const lines = $('lines');
   while (lines.firstChild && Number(lines.firstChild.dataset.seq) < rows[0][0]) lines.firstChild.remove();
   lines.append(fragment);
+  if (!lines.childElementCount) {
+    lines.dataset.empty = $('find').value ? 'No lines match this filter.' :
+      active ? 'Waiting for output…' :
+      $('view').value === 'activity' && rows.length ? 'No activity shown. Try Full log.' :
+      'No output retained for this selection.';
+  }
   if (following) lines.scrollTop = lines.scrollHeight;
   $('counter').textContent = lines.childElementCount + ' shown · ' + cursor + ' received';
 }
@@ -441,7 +448,7 @@ function update(packet) {
     run = packet.run;
     rows = [];
     cursor = 0;
-    $('view').value = packet.state.stage ? 'activity' : 'full';
+    $('view').value = packet.state.stage ? history.state?.view || 'activity' : 'full';
     $('source').replaceChildren(new Option('All sources', ''));
     if (packet.state.stage) $('source').add(new Option('All workers', 'consumers'));
     if (page === 'terminal') selectSource(history.state?.source);
@@ -467,8 +474,8 @@ function update(packet) {
         if (events.childElementCount > 4) events.firstChild.remove();
       }
     }
-    if (following) display(batch);
   }
+  if (following && (batch.length || packet.final)) display(batch);
   if (page === 'activity' && packet.final) loadRuns();
   $('connection').textContent = packet.final ? 'Run ended · up to 512 lines retained' : 'Live output';
 }
@@ -585,9 +592,9 @@ function runRow(s) {
     detail.append(open);
   }
   if (s.counts) detail.append(element('b',s.counts.succeeded + ' archived · ' + s.counts.failed + ' failed'));
-  for (const path of [s.zip,s.capsule,s.path,s.output]) {
-    if (path) detail.append(element('code',path));
-  }
+  const outputs = element('div','','paths');
+  appendPaths(outputs, s);
+  if (outputs.childElementCount) detail.append(outputs);
   if (!s.active) {
     const log = element('pre','Loading output…');
     log.tabIndex = 0;
@@ -608,11 +615,11 @@ function runRow(s) {
 async function loadRuns() {
   try {
     const runs = await (await request('runs')).json();
-    const expanded = $('runs').querySelector('details[open]')?.dataset.id;
+    const expanded = new Set([...$('runs').querySelectorAll('details[open]')].map(row => row.dataset.id));
     $('runs').replaceChildren(...runs.map(s => {
       const row = runRow(s);
       row.dataset.id = s.run;
-      row.open = s.run === expanded;
+      row.open = expanded.has(s.run);
       return row;
     }));
     filterRuns();
@@ -630,18 +637,18 @@ function selectSource(source = '') {
   select.value = source;
 }
 
-function navigate(next, {restore=false, source=''} = {}) {
+function navigate(next, {restore=false, source='', view} = {}) {
   if (!Object.hasOwn(pages, next)) return;
   const link = document.querySelector('nav a[href="#' + next + '"]');
   if (link.hidden) return;
   const workspace = ['library','activity'];
   const sideways = !source && !workspace.includes(page) && !workspace.includes(next)
-    && !history.state?.source && currentRun === history.state?.run;
+    && (page === next || !history.state?.source) && currentRun === history.state?.run;
   if (!restore && sideways) {
     history.replaceState({...history.state, page:next, source, scroll:0}, '');
-  } else if (!restore && (page !== next || history.state?.source !== source)) {
+  } else if (!restore && (page !== next || history.state?.source !== source || currentRun !== history.state?.run)) {
     history.replaceState({...history.state, scroll:window.scrollY}, '');
-    history.pushState({page:next, source, run:currentRun, from:page}, '');
+    history.pushState({page:next, source, view, run:currentRun, from:page}, '');
   }
   page = next;
   expand(false);
@@ -668,6 +675,7 @@ function navigate(next, {restore=false, source=''} = {}) {
   $('processed').hidden = overview;
   $('terminal').hidden = page !== 'terminal';
   if (page === 'terminal') {
+    if (history.state?.view) $('view').value = history.state.view;
     selectSource(restore ? history.state?.source : source);
     $('find').value = '';
     follow(true);
@@ -728,7 +736,11 @@ $('source').onchange = () => {
   history.replaceState({...history.state,source:$('source').value}, '');
   filterLogs();
 };
-$('view').onchange = $('find').oninput = filterLogs;
+$('view').onchange = () => {
+  history.replaceState({...history.state, view:$('view').value}, '');
+  filterLogs();
+};
+$('find').oninput = filterLogs;
 $('save').onclick = () => {
   const text = [...$('lines').children].map(row => [...row.children].map(c => c.textContent).join(' ')).join('\n');
   const a = document.createElement('a');
