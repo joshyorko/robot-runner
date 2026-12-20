@@ -94,6 +94,7 @@ class Session:
         self.process = None
         self.workflow = None
         self.title = ""
+        self.task = ""
         self.stopped = False
         self.console = None
         self.stopping = threading.Lock()
@@ -104,7 +105,7 @@ class Session:
         code = self.process.poll()
         reports = self.console.reports
         output = reports.output
-        state = dict(title=self.title, run=self.console.id, active=code is None or self.stopping.locked(),
+        state = dict(title=self.title, task=self.task, run=self.console.id, active=code is None or self.stopping.locked(),
                      code=code, stopped=self.stopped, path=str(reports.run_dir) if reports.run_dir else None,
                      output=str(output) if code is not None and output and output.is_dir() else None)
         if self.workflow:
@@ -143,6 +144,7 @@ class Session:
             raise
         self.process, self.console, self.workflow = proc, console, workflow
         self.stopped = False
+        self.task = task
         self.title = f"{robot['name']} · {task}"
         console.workflow = workflow
         console.observe = workflow.observe

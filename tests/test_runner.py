@@ -47,7 +47,10 @@ class RunnerTests(unittest.TestCase):
         with patch("runner.subprocess.Popen") as popen:
             popen.return_value.stdout = io.BytesIO()
             popen.return_value.poll.return_value = None
-            self.assertTrue(session.start(self.item, "devTasks", "Check")["active"])
+            state = session.start(self.item, "devTasks", "Check")
+            self.assertTrue(state["active"])
+            self.assertEqual(state["task"], "Check")
+            self.assertNotIn("steps", state)
             with self.assertRaises(ValueError):
                 session.start(self.item, "tasks", "Run Task")
             popen.assert_called_once()
@@ -142,6 +145,8 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual([r["run"] for r in runs], ids[:0:-1])
             self.assertEqual(runs[1]["code"], 1)
             self.assertEqual(runs[1]["robot"], self.robot.name)
+            self.assertEqual(runs[1]["task"], "Run Task")
+            self.assertEqual(client.get("/runs/" + ids[1] + "/detail").json()["state"]["task"], "Run Task")
             self.assertGreaterEqual(runs[1]["finished"], runs[1]["started"])
             self.assertEqual(client.get("/runs/" + ids[0]).status_code, 404)
             lines = client.get("/runs/" + ids[1]).json()

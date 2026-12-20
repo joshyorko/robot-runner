@@ -171,8 +171,9 @@ No new project file, SDK or instrumentation is required.
 - **Run workflow** appears for recognized local Bash launchers that call
   several declared tasks. It requires a separate confirmation and runs that
   script once. The project owns scheduling, parallelism and recovery.
-- **Overview** opens the connected stage diagram when a workflow reports
-  its first stage. Select a stage to inspect its logs. **Workers** opens
+- **Overview** shows the selected task's name, live status and elapsed time.
+  When a workflow reports stages, the diagram expands to show them.
+  Select a task or stage to inspect its logs. **Workers** opens
   with live cards. Choose **Compare durations** or **Compare workers**
   for the optional charts. Both views use observed stage markers, worker messages
   and available reports. Progress and queue counts appear only when emitted.

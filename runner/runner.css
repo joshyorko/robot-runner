@@ -240,7 +240,7 @@ button.primary:hover {background:#005c91}
 #recent {margin-top:22px}
 #recent .bar {justify-content:space-between;margin-bottom:6px}
 #events {background:var(--log);border:1px solid var(--edge);border-radius:12px;padding:10px 14px;font:12px/1.85 var(--mono)}
-#events:empty:before {content:'Waiting for activity…';color:var(--dim)}
+#events:empty:before {content:attr(data-empty);color:var(--dim)}
 #events .line div {white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #waiting {color:var(--dim);padding-block:16px}
 @media(max-width:760px){
@@ -564,6 +564,8 @@ body[data-page=terminal] #sections {margin-bottom:12px}
 .flow-heading {justify-content:space-between;margin-bottom:8px}
 .flow .end button {padding:2px 0;font-size:12px;position:absolute;bottom:44px}
 .flow .step strong {margin-right:8px;text-transform:capitalize}
+.flow.standalone .step {width:clamp(180px,35%,360px)}
+.flow.standalone .step strong {text-transform:none;white-space:pre-wrap}
 .flow .step.current:after {background:var(--accent)}
 .flow .step.broken {border-color:var(--red)}
 .flow .step.broken:after {background:var(--red);box-shadow:none}
@@ -581,6 +583,9 @@ body[data-page=terminal] #sections {margin-bottom:12px}
 @media(max-width:760px) {
   .flow {gap:12px;padding:14px 10px}
   .flow .end {display:none}
+  .flow.standalone .end {display:flex}
+  .flow.standalone .step {min-width:0;width:50%}
+  .flow.standalone .end button {bottom:40px}
   .flow:before {left:12px;right:12px}
   .flow .step {width:calc((100% - 24px)/3);min-width:92px;padding:10px 7px;font-size:12px;border-radius:10px}
   .flow .step strong {margin:0}

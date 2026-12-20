@@ -317,7 +317,9 @@ function showState(s) {
   $('monitor').classList.toggle('ended', !s.active);
   $('monitor').classList.toggle('preparing', s.active && !s.stage);
 
+  stageFlow(s);
   if (s.stage) workerView(s);
+  else $('metrics').hidden = true;
   if (page !== 'terminal') logState();
   updateTabs();
   const when = new Date(s.started * 1000).toLocaleString(undefined,
@@ -386,14 +388,35 @@ function appendPaths(outputs, s) {
   }
 }
 
+let taskClock;
+
+function updateTaskTime() {
+  const s = selected;
+  if (page !== 'monitor' || !s || s.steps?.length || document.hidden) return;
+  const seconds = Math.max(0,(s.finished ?? Date.now()/1000)-s.started);
+  const duration = seconds < 1 ? '<1s' : elapsed(seconds);
+  const detail = $('steps').querySelector('.step small');
+  const label = s.progress ? s.progress.join(' / ') + ' · ' + duration : duration;
+  if (detail && detail.textContent !== label) detail.textContent = label;
+}
+
 function stageFlow(s) {
   const flow = $('steps');
-  const steps = s.steps;
-  $('flow-heading').hidden = !steps.length;
-  flow.hidden = !steps.length || $('stage-chart').getAttribute('aria-pressed') === 'true';
-  $('worker-chart').hidden = !s.workers.length;
+  const standalone = !s.steps?.length;
+  const steps = standalone ? [{task:s.task, source:''}] : s.steps;
+  $('flow-title').textContent = standalone ? 'Task' : 'Pipeline';
+  $('stage-chart').hidden = standalone;
+  $('worker-chart').hidden = !s.workers?.length;
+  flow.hidden = !standalone && $('stage-chart').getAttribute('aria-pressed') === 'true';
+  const ticking = standalone && s.active && !s.finished && page === 'monitor';
+  if (ticking && !taskClock) taskClock = setInterval(updateTaskTime, 1000);
+  if (!ticking && taskClock) {
+    clearInterval(taskClock);
+    taskClock = null;
+  }
   if (flow.hidden) return;
-  if (flow.dataset.run !== s.run) {
+  if (flow.dataset.run !== s.run || flow.classList.contains('standalone') !== standalone) {
+    flow.classList.toggle('standalone',standalone);
     const first = element('li','Inputs','end');
     const last = element('li','','end');
     const output = element('button','Outputs','jump');
@@ -402,7 +425,7 @@ function stageFlow(s) {
     flow.replaceChildren(first,last);
     flow.dataset.run = s.run;
   }
-  const current = steps.findIndex(step => step.task === s.stage);
+  const current = standalone ? 0 : steps.findIndex(step => step.task === s.stage);
   steps.forEach(({task,source,parallel},i) => {
     let card = flow.children[i+1];
     if (card === flow.lastElementChild) {
@@ -413,18 +436,23 @@ function stageFlow(s) {
       flow.lastElementChild.before(card);
     }
     const [,detail,status,button] = card.children;
-    const result = s.stage_results[task];
+    const result = s.stage_results?.[task];
     const running = s.active && !s.stopped && i === current;
-    const failed = result === 'failed' || (parallel && s.workers.some(w=>w.failed));
+    const failed = standalone ? outcome(s) === 'Failed' :
+      result === 'failed' || (parallel && s.workers.some(w=>w.failed));
     const done = i < current || (!s.active && !s.stopped && !s.code) || (current === -1 && i < steps.length-1);
-    const caption = result === 'skipped' ? 'Skipped' : failed ? (running ? 'Issues' : 'Failed') :
+    const caption = standalone && s.collecting ? 'Saving files' : standalone && s.active && s.stopped ? 'Stopping' :
+      result === 'skipped' ? 'Skipped' : failed ? (running ? 'Issues' : 'Failed') :
       running ? 'Running' : done ? 'Done' : s.stopped ? 'Stopped' : 'Ended';
     card.classList.toggle('current',running);
     card.classList.toggle('passed',caption === 'Done');
     card.classList.toggle('broken',failed);
-    const t = s.durations[task];
-    const duration = t == null || result === 'skipped' ? '' : t < 1 ? '<1s' : elapsed(t);
-    detail.textContent = [parallel ? s.workers.length+' workers' : '',duration].filter(Boolean).join(' · ');
+    if (standalone) updateTaskTime();
+    else {
+      const t = s.durations[task];
+      const duration = t == null || result === 'skipped' ? '' : t < 1 ? '<1s' : elapsed(t);
+      detail.textContent = [parallel ? s.workers.length+' workers' : '',duration].filter(Boolean).join(' · ');
+    }
     if (status.textContent !== caption) status.textContent = caption;
     button.value = source;
     button.setAttribute('aria-label',task+' · '+caption+' · View logs');
@@ -442,7 +470,6 @@ for (const [id,alternate] of [['stage-chart','Compare durations'],['worker-chart
 }
 
 function workerView(s) {
-  stageFlow(s);
   $('failed-workers').hidden = !s.workers.some(w => w.failed);
   const working = s.active && !s.stopped && (s.stage === 'starting' ||
     s.steps.some(step => step.parallel && step.task === s.stage));
@@ -517,10 +544,10 @@ function workerSource(source) {
   return /^(worker|consumer)[-_ ]?\d+$/i.test(source);
 }
 
-function timeline() {
-  const mode = $('view').value;
-  const source = $('source').value;
-  const query = $('find').value.trim().toLowerCase();
+function timeline(recent = false) {
+  const mode = recent ? 'activity' : $('view').value;
+  const source = recent ? '' : $('source').value;
+  const query = recent ? '' : $('find').value.trim().toLowerCase();
   const list = [];
   const include = (id, time, scope, message, style, repeat = 1, meta = '') => {
     if (!message || (source && !matchesSource({source:scope},source))) return;
@@ -721,6 +748,17 @@ for (const button of $('log-modes').children) button.onclick = () => {
   $('view').onchange();
 };
 
+function recentActivity() {
+  const events = $('events');
+  events.replaceChildren(...timeline(true).slice(-4).map(({time,scope,message,repeat,style}) => {
+    const line = element('div','','line '+style);
+    line.append(element('time',time),element('span',scope === '@run' ? 'Run' : scope),
+      element('div',message+(repeat > 1 ? ' ×'+repeat.toLocaleString() : '')));
+    return line;
+  }));
+  events.dataset.empty = selected.active ? 'Waiting for activity…' : 'No activity recorded.';
+}
+
 function addLines(batch, final) {
   if (batch.length) {
     cursor = batch.at(-1)[0];
@@ -730,17 +768,6 @@ function addLines(batch, final) {
       $('source').add(new Option('All workers','@workers'));
     for (const source of new Set(batch.map(line => line[2]))) {
       if (!sources.has(source)) $('source').add(new Option(source, source));
-    }
-    if (selected.stage) {
-      const events = $('events');
-      for (const [,time,source,raw] of batch.slice(-24)) {
-        const message = activity(source,raw.replace('[' + source + '] ',''));
-        if (!message) continue;
-        const line = element('div','','line');
-        line.append(element('time',time), element('span',source), element('div',message));
-        events.append(line);
-        if (events.childElementCount > 4) events.firstChild.remove();
-      }
     }
   }
   queueLogPaint();
@@ -773,12 +800,8 @@ async function watch() {
             showState(packet.state);
             addEvents(packet);
             addLines(packet.lines.filter(line => line[0] > cursor), packet.final);
+            if (page === 'monitor' && (packet.lines.length || packet.events.length || packet.final)) recentActivity();
             if (page === 'monitor' && packet.events.length) logState();
-            if (packet.state.steps?.length && page === 'terminal' && history.state.auto &&
-                following && !$('find').value && !$('source').value) {
-              history.replaceState({...history.state, page:'monitor', auto:false}, '');
-              restore();
-            }
           }
           if (packet.final) {
             if (browsing()) loadRuns();
@@ -931,7 +954,7 @@ function selectSource(source = '') {
 }
 
 function openRun(s) {
-  navigate(s.stage ? 'monitor' : 'terminal', {run:s.run, auto:!s.stage});
+  navigate('monitor', {run:s.run, auto:!s.stage});
 }
 
 function openLogs(source = '') {
@@ -944,7 +967,7 @@ function navigate(next, options = {}) {
   const workspace = ['library','activity'].includes(next);
   const target = workspace ? '' : options.run || run;
   if (next === page && target === run && !options.source && options.id == null) return;
-  const drill = options.source || options.id != null || options.view === 'steps';
+  const drill = options.source || options.id != null || options.view != null;
   if (page === 'terminal') history.replaceState({...history.state,find:$('find').value,
     following,offset:$('lines').scrollTop},'');
   const sameRun = target && target === run && !drill && !history.state.source && page !== 'terminal';
@@ -962,8 +985,14 @@ async function restore() {
   const state = history.state;
   page = state.page;
   const changed = run !== state.run;
+  clearInterval(taskClock);
+  taskClock = null;
   run = state.run;
   if (changed) {
+    $('stage-chart').setAttribute('aria-pressed','false');
+    $('stage-chart').textContent = 'Compare durations';
+    $('worker-chart').setAttribute('aria-pressed','false');
+    $('worker-chart').textContent = 'Compare workers';
     selected = null;
     files = [];
     reports = [];
@@ -1018,10 +1047,6 @@ async function restore() {
     $('worker-page').hidden = page !== 'worker-heading';
     for (const id of ['terminal','artifacts','report']) $(id).hidden = page !== id;
     if (page === 'terminal') {
-      if (state.auto && selected.steps?.length) {
-        history.replaceState({...state,page:'monitor',auto:false},'');
-        return restore();
-      }
       $('view').value = state.view || 'activity';
       selectSource(state.source);
       $('find').value = state.find || '';
@@ -1032,6 +1057,7 @@ async function restore() {
       }
     }
     showState(selected);
+    if (page === 'monitor') recentActivity();
     logState();
     paintFiles();
   }
@@ -1045,8 +1071,7 @@ function updateTabs() {
   document.title = [pages[page],selected?.title,'Robot Runner'].filter(Boolean).join(' · ');
   for (const button of sections) {
     const id = button.dataset.page;
-    button.hidden = (['monitor','worker-heading'].includes(id) && !selected?.stage) ||
-      (id === 'report' && !reports.length && page !== id);
+    button.hidden = id === 'report' && !reports.length && page !== id;
     if (id === 'worker-heading') button.hidden = !selected?.workers?.length && !selected?.steps?.some(step => step.parallel);
     if (id === page) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
@@ -1167,7 +1192,7 @@ async function loadFiles(s) {
       card.querySelector('.logs').textContent = reports.some(f => f.source === card.value) ? 'Report →' : 'Logs →';
     }
     renderOutputs(selected,outcome(selected) === 'Failed');
-    if (history.state.auto && !s.stage && reports.length && !s.active && following && !$('find').value) {
+    if (page === 'monitor' && history.state.auto && !s.stage && reports.length && !s.active) {
       history.replaceState({...history.state, page:'report', auto:false}, '');
       return restore();
     }

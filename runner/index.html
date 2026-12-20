@@ -115,13 +115,13 @@
   <p id="capture-warning"></p>
   <small id="log-note" role="status" hidden></small>
   <div id="details">
-    <section hidden id="pool" aria-label="Pipeline">
+    <section hidden id="pool" aria-label="Run overview">
       <div id="overview">
       <div class="bar flow-heading" id="flow-heading">
-        <h2>Pipeline</h2>
+        <h2 id="flow-title">Task</h2>
         <button class="jump" id="stage-chart" aria-pressed="false">Compare durations</button>
       </div>
-      <ol id="steps" class="flow" aria-label="Observed pipeline stages"></ol>
+      <ol id="steps" class="flow" aria-labelledby="flow-title"></ol>
       <div id="stages"></div>
       <dl id="metrics">
         <div><dt>Items</dt><dd id="planned"></dd></div>
