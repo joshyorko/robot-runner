@@ -6,7 +6,7 @@ if (key) {
   history.replaceState(history.state, '', location.pathname);
 }
 
-let page = 'library', currentRun, active = false, run = '', cursor = 0, stream;
+let page = 'library', active = false, run = '', cursor = 0, stream;
 let rows = [], following = true;
 const error = e => $('error').textContent = e.message;
 
@@ -68,6 +68,7 @@ function library(data) {
   for (const item of data.robots) {
     const card = $('robot').content.firstElementChild.cloneNode(true);
     const count = item.tasks.length + item.devTasks.length;
+    card.querySelector('.task-count').textContent = item.guided ? 'Pipeline' : count;
     const toggle = card.querySelector('.open-robot');
     toggle.querySelector('strong').textContent = item.name;
     toggle.title = item.path;
@@ -166,59 +167,51 @@ function outcome(s) {
   return 'Completed';
 }
 
-function status(s) {
-  if (!s.title) return;
-  if (s.active !== active) setBusy(s.active);
-  const newRun = currentRun !== s.run;
-  currentRun = s.run;
-  if (newRun) {
-    $('monitor').classList.toggle('pipeline-run', !!s.stage);
-    $('workers').replaceChildren();
-    $('strip').replaceChildren();
-    $('events').replaceChildren();
-    $('issues').setAttribute('aria-pressed','false');
-    $('issues').hidden = true;
-    $('workers').classList.remove('issues-only');
-    for (const link of document.querySelectorAll('nav a')) {
-      link.hidden = !s.stage && ['#monitor','#worker-heading'].includes(link.hash);
-    }
-    $('run-label').hidden = false;
-    const restored = history.state?.run === currentRun;
-    const next = s.stage ? 'monitor' : 'terminal';
-    navigate(restored ? history.state.page : next, {restore:restored});
-  }
-  $('run-label').textContent = active ? 'Current run' : 'Last run';
-  $('stop').hidden = $('running').hidden = !active;
-  $('running-name').textContent = s.title;
-  $('running-name').onclick = () => navigate(s.stage ? 'monitor' : 'terminal');
-  $('monitor').classList.toggle('preparing', s.active && !s.stage);
+let latest, selected, files = [], reports = [], previewId, revision = -1;
+let loadingRun = 0, previewRequest = 0;
+
+function liveStatus(s) {
+  latest = s;
+  if (active !== !!s.active) setBusy(!!s.active);
+  $('running').hidden = !active;
+  $('add').hidden = page !== 'library' || active;
+  $('running-name').hidden = !browsing() && run === s.run;
+  $('running-name').textContent = s.title || '';
+  $('running-name').onclick = () => openRun(s);
+  $('stop').hidden = !active || run !== s.run;
   for (const button of document.querySelectorAll('.stop')) {
     button.dataset.run = s.run;
-    button.disabled = !!s.stopped;
-    button.textContent = s.stopped ? 'Stopping…' : 'Stop run';
+    button.disabled = !!(s.stopped || s.collecting);
+    button.textContent = s.collecting ? 'Saving…' : s.stopped ? 'Stopping…' : 'Stop run';
   }
+}
+
+function showState(s) {
+  selected = s;
   $('job').textContent = s.title;
   const failed = outcome(s) === 'Failed';
-  $('state').className = active ? '' : s.stopped || failed ? 'bad' : 'good';
-  $('state').textContent = active ? (s.stopped ? 'Stopping…' : 'Running') :
-    s.stopped ? (s.verdict === 'incomplete' ? 'Stopped · incomplete' : 'Stopped') :
-    s.jatt_error ? 'JATT failed' : s.archive_error ? 'ZIP creation failed' : s.failed ? 'Run failed' :
-    s.verdict === 'success' ? (s.capsule ? 'Capsule ready' : 'Verified') :
-    s.counts?.failed ? s.counts.failed + ' failed' :
-    s.verdict?.replaceAll('_', ' ') || (failed ? 'Task failed' : 'Completed');
-  $('monitor').classList.toggle('ended', !active);
-  if (s.stage) workerView(s);
+  $('state').className = s.active ? '' : s.stopped || failed ? 'bad' : 'good';
+  $('state').textContent = s.collecting ? 'Collecting files' : s.active && s.stopped ? 'Stopping…' :
+    s.jatt_error ? 'JATT failed' : s.archive_error ? 'ZIP creation failed' : outcome(s);
+  $('monitor').classList.toggle('ended', !s.active);
+  $('monitor').classList.toggle('preparing', s.active && !s.stage);
   $('view').hidden = !s.stage;
-  $('progress').textContent = s.stage === 'jatt' ? 'Packing JATT capsule…' :
-    s.stage ? (s.total ? $('archived').textContent + ' of ' + s.total + ' archived' : '') :
-    s.code ? 'Exit ' + s.code : '';
+  if (s.stage) workerView(s);
+  const when = new Date(s.started * 1000).toLocaleString(undefined,
+    {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const progress = s.stage === 'jatt' ? 'Packing JATT capsule…' : s.stage && s.total ?
+    $('archived').textContent + ' of ' + s.total + ' archived' : s.code != null ? 'Exit ' + s.code : '';
+  $('progress').textContent = [when, s.finished && elapsed(s.finished - s.started), progress].filter(Boolean).join(' · ');
+  $('file-count').textContent = s.artifacts || '';
+  $('capture-warning').textContent = s.warnings.join(' ');
+  if (s.revision !== revision) loadFiles(s);
   renderOutputs(s, failed);
 }
 
 function renderOutputs(s, failed) {
   const outputs = $('outputs');
   outputs.replaceChildren();
-  if (!active) {
+  if (!s.active) {
     if (s.stopped || failed) {
       const worker = s.workers?.find(w => w.failed);
       const why = s.stopped ? 'Run stopped. Any files already written remain on disk.' :
@@ -229,7 +222,7 @@ function renderOutputs(s, failed) {
       const message = element('p',why, s.stopped ? '' : 'issue');
       if (!s.stopped && s.stage) {
         const logs = element('button',worker ? 'View worker log →' : 'Open console →','jump');
-        logs.onclick = () => navigate('terminal',{source:worker?.worker});
+        logs.onclick = () => openLogs(worker?.worker);
         message.append(logs);
       }
       outputs.append(message);
@@ -253,6 +246,12 @@ function appendPaths(outputs, s) {
     value.tabIndex = 0;
     copy.setAttribute('aria-label','Copy path for ' + label);
     row.append(element('b',label),value,copy);
+    const file = s.path && files.find(f => s.path + '/' + f.name === path);
+    if (file) {
+      const download = element('button','Download');
+      download.onclick = () => downloadFile(download,file,file.size);
+      row.append(download);
+    }
     outputs.append(row);
   }
 }
@@ -262,8 +261,15 @@ function flow(node, s) {
   if (s.jatt) stages.push(['jatt','JATT','Package']);
   // Keep focused stage buttons mounted while the workers stream output.
   const signature = [s.stage,s.active,s.jatt,s.verdict,s.stopped,s.capsule,s.archive_error,
-    s.jatt_error,s.counts?.failed,s.counts?.rejected,!!s.workers?.length].join('|');
-  if (node.dataset.signature === signature) return;
+    s.jatt_error,s.counts?.failed,s.counts?.rejected,!!s.workers?.length,JSON.stringify(s.stage_results)].join('|');
+  const timing = () => {
+    for (const label of node.querySelectorAll('time')) {
+      const seconds = s.durations?.[label.dataset.stage];
+      label.textContent = seconds == null || s.stage_results?.[label.dataset.stage] === 'skipped' ?
+        '' : seconds < 1 ? '<1s' : elapsed(seconds);
+    }
+  };
+  if (node.dataset.signature === signature) return timing();
   node.dataset.signature = signature;
   const focused = node.contains(document.activeElement) ? document.activeElement.value : '';
   const current = stages.findIndex(([key]) => key === s.stage);
@@ -273,25 +279,30 @@ function flow(node, s) {
   const cards = stages.map(([key,label,action],i) => {
     const done = i < current || (!s.active && (complete || (key === 'producer' && s.workers?.length)) &&
       (key !== 'jatt' || s.capsule));
-    const failed = (key === 'consumers' && s.counts?.failed > 0) ||
+    const skipped = s.stage_results?.[key] === 'skipped';
+    const failed = s.stage_results?.[key] === 'failed' || (key === 'consumers' && s.counts?.failed > 0) ||
       (key === 'producer' && s.counts?.rejected > 0) ||
       (key === 'jatt' && s.jatt_error) || (key === 'reporter' && s.archive_error);
-    const state = failed ? 'broken' : done ? 'passed' : i === current && s.active ? 'current' : '';
+    const state = skipped ? '' : failed ? 'broken' : done ? 'passed' : i === current && s.active ? 'current' : '';
     const step = element('li','', 'step ' + state);
-    const caption = failed ? 'Failed' : done ? 'Done' : s.stopped ? 'Stopped' :
+    const caption = skipped ? 'Skipped' : failed ? 'Failed' : done ? 'Done' : s.stopped ? 'Stopped' :
       state === 'current' ? 'Running' : !s.stage ? 'Ready' : s.active ? 'Queued' : 'Incomplete';
     step.append(element('strong',label), element('small',action), element('span',caption));
     if (s.stage) {
+      const duration = element('time','');
+      duration.dataset.stage = key;
+      step.querySelector('small').append(duration);
       const button = element('button','','stage-log');
       button.value = key === 'jatt' ? 'pipeline' : key;
       button.title = 'Open ' + label + ' logs';
       button.setAttribute('aria-label',label + ' · ' + caption + ' · View logs');
-      button.onclick = () => navigate('terminal', {source:button.value, view:'full'});
+      button.onclick = () => openLogs(button.value);
       step.append(button);
     }
     return step;
   });
   node.replaceChildren(input,...cards,output);
+  timing();
   if (focused) node.querySelector('button[value="' + focused + '"]')?.focus({preventScroll:true});
 }
 
@@ -321,26 +332,17 @@ function workerView(s) {
   } else $('bar').removeAttribute('value');
   $('waiting').textContent = s.active ? 'Workers appear when the producer queues repositories.' : 'No workers launched.';
   $('waiting').hidden = !!s.workers.length;
-  $('strip').style.setProperty('--slots', Math.max(s.workers.length, 1));
-  const shortcuts = new Map([...$('strip').children].map(node => [node.value,node]));
   const existing = new Map([...$('workers').children].map(node => [node.value,node]));
   for (const [i,w] of s.workers.entries()) {
-    const state = s.stopped ? 'Stopped' : !working ? 'Finished' :
+    const state = s.stopped ? 'Stopped' : !working ? (w.failed ? 'Failed' : 'Finished') :
       w.repo ? 'Cloning' : w.starting ? 'Starting' : 'Idle';
     let card = existing.get(w.worker);
-    let shortcut = shortcuts.get(w.worker);
     if (!card) {
       card = $('worker').content.firstElementChild.cloneNode(true);
       card.value = w.worker;
       card.querySelector('strong').textContent = w.worker;
-      card.onclick = () => {
-        navigate('terminal', {source:w.worker});
-      };
+      card.onclick = () => openLogs(w.worker);
       $('workers').insertBefore(card, $('workers').children[i] || null);
-      shortcut = element('button',w.worker.replace('worker-', '').padStart(2, '0'));
-      shortcut.value = w.worker;
-      shortcut.onclick = card.onclick;
-      $('strip').insertBefore(shortcut, $('strip').children[i] || null);
     }
     existing.delete(w.worker);
     card.setAttribute('aria-pressed', String($('source').value === w.worker));
@@ -349,11 +351,8 @@ function workerView(s) {
     card.dataset.signature = signature;
     card.dataset.state = state;
     card.classList.toggle('issue', !!w.failed);
-    shortcut.dataset.state = state;
-    shortcut.classList.toggle('issue', w.failed > 0);
-    shortcut.title = [w.worker, state, w.repo || w.last || 'Waiting', w.failed + ' failed', 'Open logs'].join(' · ');
-    shortcut.setAttribute('aria-label',shortcut.title);
     card.querySelector('.badge').textContent = state;
+    card.querySelector('.logs').textContent = reports.some(f => f.source === w.worker) ? 'Report →' : 'Logs →';
     const repo = card.querySelector('.repo');
     repo.textContent = w.repo || w.last || (w.starting && working ? 'Waiting for RCC' : 'No repository');
     repo.title = repo.textContent;
@@ -368,10 +367,7 @@ function workerView(s) {
     if (w.repo && working) marks.push(element('i','','cloning'));
     card.querySelector('.history').replaceChildren(...marks.slice(-24));
   }
-  for (const card of existing.values()) {
-    shortcuts.get(card.value)?.remove();
-    card.remove();
-  }
+  for (const card of existing.values()) card.remove();
 }
 
 // Only condense known Fetch Repos chatter. Unknown lines and failures stay visible.
@@ -416,7 +412,7 @@ function display(batch) {
   lines.append(fragment);
   if (!lines.childElementCount) {
     lines.dataset.empty = $('find').value ? 'No lines match this filter.' :
-      active ? 'Waiting for output…' :
+      selected?.active ? 'Waiting for output…' :
       $('view').value === 'activity' && rows.length ? 'No activity shown. Try Full log.' :
       'No output retained for this selection.';
   }
@@ -431,7 +427,7 @@ function filterLogs() {
   $('clear-source').textContent = $('source').selectedOptions[0]?.text + ' ×';
   $('clear-source').hidden = !source;
   $('source').hidden = !!source;
-  for (const b of document.querySelectorAll('#workers button,#strip button'))
+  for (const b of document.querySelectorAll('#workers button'))
     b.setAttribute('aria-pressed', String(b.value === source));
 }
 
@@ -442,20 +438,7 @@ function follow(value) {
   if (value) filterLogs();
 }
 
-function update(packet) {
-  status(packet.state);
-  if (packet.run !== run) {
-    run = packet.run;
-    rows = [];
-    cursor = 0;
-    $('view').value = packet.state.stage ? history.state?.view || 'activity' : 'full';
-    $('source').replaceChildren(new Option('All sources', ''));
-    if (packet.state.stage) $('source').add(new Option('All workers', 'consumers'));
-    if (page === 'terminal') selectSource(history.state?.source);
-    $('find').value = '';
-    follow(true);
-  }
-  const batch = packet.lines;
+function addLines(batch, final) {
   if (batch.length) {
     cursor = batch.at(-1)[0];
     rows = rows.concat(batch).slice(-512);
@@ -463,7 +446,7 @@ function update(packet) {
     for (const source of new Set(batch.map(line => line[2]))) {
       if (!sources.has(source)) $('source').add(new Option(source, source));
     }
-    if (packet.state.stage) {
+    if (selected.stage) {
       const events = $('events');
       for (const [,time,source,raw] of batch) {
         const message = activity(source,raw.replace('[' + source + '] ',''));
@@ -475,17 +458,17 @@ function update(packet) {
       }
     }
   }
-  if (following && (batch.length || packet.final)) display(batch);
-  if (page === 'activity' && packet.final) loadRuns();
-  $('connection').textContent = packet.final ? 'Run ended · up to 512 lines retained' : 'Live output';
+  if (following && (batch.length || final)) display(batch);
+  $('connection').textContent = final ? 'Run ended · up to 512 lines retained' : 'Live output';
 }
 
 async function watch() {
   stream?.abort();
   const current = stream = new AbortController();
+  let watched = '', after = 0;
   while (!current.signal.aborted) {
     try {
-      const res = await request('stream?run=' + run + '&after=' + cursor);
+      const res = await request('stream?run=' + watched + '&after=' + after);
       if (res.status === 204) return;
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let pending = '';
@@ -496,8 +479,18 @@ async function watch() {
         pending = parts.pop();
         for (const part of parts) {
           const packet = JSON.parse(part);
-          update(packet);
-          if (packet.final) return;
+          if (watched !== packet.run) after = 0;
+          watched = packet.run;
+          if (packet.lines.length) after = packet.lines.at(-1)[0];
+          liveStatus(packet.state);
+          if (run === packet.run && selected) {
+            showState(packet.state);
+            addLines(packet.lines.filter(line => line[0] > cursor), packet.final);
+          }
+          if (packet.final) {
+            if (page === 'activity') loadRuns();
+            return;
+          }
         }
       }
     } catch (e) {
@@ -530,26 +523,18 @@ async function start(item, group, task, org = '', workers = 4, jatt = false) {
   setBusy(true);
   try {
     const res = await request('start', {path:item.path, group, task, org, workers, jatt});
-    status(await res.json());
-    watch();
+    const s = await res.json();
+    liveStatus(s);
+    openRun(s);
   } catch (e) {
     error(e);
     setBusy(false);
   }
 }
 
-function density() {
-  const list = localStorage.getItem('worker-layout') !== 'cards';
-  $('workers').classList.toggle('list', list);
-  $('density').textContent = list ? 'Show cards' : 'Show list';
-}
 $('issues').onclick = () => {
   const filtered = $('workers').classList.toggle('issues-only');
   $('issues').setAttribute('aria-pressed',String(filtered));
-};
-$('density').onclick = () => {
-  localStorage.setItem('worker-layout', $('workers').classList.contains('list') ? 'cards' : 'list');
-  density();
 };
 
 function filterRuns() {
@@ -571,64 +556,35 @@ function elapsed(seconds) {
   return n < 60 ? n + 's' : Math.floor(n/60) + 'm ' + n%60 + 's';
 }
 
+const pages = {library:'Robots', activity:'Activity', monitor:'Overview', 'worker-heading':'Workers',
+  report:'Reports', terminal:'Console', artifacts:'Artifacts'};
+const browsing = () => page === 'library' || page === 'activity';
+const sections = [...$('sections').children];
+history.scrollRestoration = 'manual';
+
 function runRow(s) {
-  const row = element('details');
-  const state = outcome(s);
-  row.dataset.outcome = state;
+  const row = element('button', '', 'run-row');
+  row.dataset.outcome = outcome(s);
   row.dataset.search = (s.robot + ' ' + s.title).toLowerCase();
-  const summary = element('summary','','run-row');
-  const title = element('strong',s.title);
-  if (s.stage) title.append(element('small',s.robot));
+  const title = element('strong', s.title);
+  if (s.stage) title.append(element('small', s.robot));
   const when = new Date(s.started * 1000);
-  const started = element('time',when.toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}));
+  const started = element('time', when.toLocaleString(undefined,
+    {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}));
   started.dateTime = when.toISOString();
-  const duration = element('span',s.finished ? elapsed(s.finished-s.started) : 'Live');
-  summary.append(title,element('span',state,'result'),started,duration);
-  const detail = element('div','','run-detail');
-  row.append(summary,detail);
-  if (s.run === currentRun) {
-    const open = element('button',s.stage ? 'Open overview →' : 'Open console →','jump');
-    open.onclick = () => navigate(s.stage ? 'monitor' : 'terminal');
-    detail.append(open);
-  }
-  if (s.counts) detail.append(element('b',s.counts.succeeded + ' archived · ' + s.counts.failed + ' failed'));
-  const outputs = element('div','','paths');
-  appendPaths(outputs, s);
-  if (outputs.childElementCount) detail.append(outputs);
-  if (!s.active) {
-    const log = element('pre','Loading output…');
-    log.tabIndex = 0;
-    detail.append(log);
-    row.ontoggle = async () => {
-      if (!row.open) return;
-      row.ontoggle = null;
-      try {
-        const lines = await (await request('runs/' + s.run)).json();
-        log.textContent = lines.map(([,time,source,message]) => [time,source,message].join('  ')).join('\n') || 'No console output.';
-        log.scrollTop = log.scrollHeight;
-      } catch (e) { log.textContent = e.message; }
-    };
-  }
+  row.append(title, element('span',outcome(s),'result'), started,
+    element('span',s.finished ? elapsed(s.finished - s.started) : 'Live'), element('span',s.artifacts + ' ›'));
+  row.onclick = () => openRun(s);
   return row;
 }
 
 async function loadRuns() {
   try {
     const runs = await (await request('runs')).json();
-    const expanded = new Set([...$('runs').querySelectorAll('details[open]')].map(row => row.dataset.id));
-    $('runs').replaceChildren(...runs.map(s => {
-      const row = runRow(s);
-      row.dataset.id = s.run;
-      row.open = expanded.has(s.run);
-      return row;
-    }));
+    $('runs').replaceChildren(...runs.map(runRow));
     filterRuns();
   } catch (e) { error(e); }
 }
-
-const pages = {library:'Robots', activity:'Activity', monitor:'Overview', 'worker-heading':'Workers', terminal:'Console'};
-history.scrollRestoration = 'manual';
-if (!history.state?.page) history.replaceState({page:'library'}, '');
 
 function selectSource(source = '') {
   const select = $('source');
@@ -637,72 +593,378 @@ function selectSource(source = '') {
   select.value = source;
 }
 
-function navigate(next, {restore=false, source='', view} = {}) {
-  if (!Object.hasOwn(pages, next)) return;
-  const link = document.querySelector('nav a[href="#' + next + '"]');
-  if (link.hidden) return;
-  const workspace = ['library','activity'];
-  const sideways = !source && !workspace.includes(page) && !workspace.includes(next)
-    && (page === next || !history.state?.source) && currentRun === history.state?.run;
-  if (!restore && sideways) {
-    history.replaceState({...history.state, page:next, source, scroll:0}, '');
-  } else if (!restore && (page !== next || history.state?.source !== source || currentRun !== history.state?.run)) {
-    history.replaceState({...history.state, scroll:window.scrollY}, '');
-    history.pushState({page:next, source, view, run:currentRun, from:page}, '');
-  }
-  page = next;
-  expand(false);
-  document.body.dataset.page = page;
-  for (const item of document.querySelectorAll('nav a')) item.removeAttribute('aria-current');
-  link.setAttribute('aria-current','location');
-  const from = history.state?.from;
-  $('back').hidden = !from || workspace.includes(next) || from === next;
-  $('back').textContent = '← ' + (pages[from] || 'Back');
-  const library = page === 'library';
-  const overview = page === 'monitor';
-  const browsing = workspace.includes(page);
-  $('activity').hidden = $('activity-heading').hidden = page !== 'activity';
-  if (page === 'activity') loadRuns();
-  $('library-tools').hidden = !library || !$('empty').hidden;
-  $('library').hidden = $('add').hidden = $('library-heading').hidden = !library;
-  $('monitor').hidden = $('job').hidden = $('state').hidden = browsing;
-  $('progress').hidden = browsing || overview;
-  $('running-name').hidden = !browsing;
-  $('pool').hidden = page === 'terminal';
-  $('overview').hidden = $('strip').hidden = $('recent').hidden = $('show-workers').hidden = !overview;
-  $('workers').hidden = $('density').hidden = page !== 'worker-heading';
-  $('waiting').hidden = !!$('workers').children.length;
-  $('processed').hidden = overview;
-  $('terminal').hidden = page !== 'terminal';
-  if (page === 'terminal') {
-    if (history.state?.view) $('view').value = history.state.view;
-    selectSource(restore ? history.state?.source : source);
-    $('find').value = '';
-    follow(true);
-  }
-  window.scrollTo(0, restore ? history.state?.scroll || 0 : 0);
+function openRun(s) {
+  navigate(s.stage ? 'monitor' : 'terminal', {run:s.run, auto:!s.stage});
 }
-window.onpopstate = event => {
-  const state = event.state;
-  if (state?.run && state.run !== currentRun && state.page !== 'activity') history.replaceState({page:'library'}, '');
-  navigate(history.state?.page || 'library', {restore:true});
+
+function openLogs(source = '') {
+  const report = reports.find(f => matchesSource(f,source));
+  navigate(report ? 'report' : 'terminal', {source, view:'full', id:report?.id});
+}
+
+function navigate(next, options = {}) {
+  const workspace = ['library','activity'].includes(next);
+  const target = workspace ? '' : options.run || run;
+  if (next === page && target === run && !options.source && options.id == null) return;
+  const drill = options.source || options.id != null;
+  const sameRun = target && target === run && !drill && !history.state.source;
+  const state = {page:next, run:target, ...options, from:sameRun ? history.state.from : page};
+  if (sameRun) history.replaceState(state,'');
+  else {
+    history.replaceState({...history.state, scroll:window.scrollY},'');
+    history.pushState(state,'');
+  }
+  restore();
+}
+
+async function restore() {
+  const ticket = ++loadingRun;
+  const state = history.state;
+  page = state.page;
+  const changed = run !== state.run;
+  run = state.run;
+  if (changed) {
+    selected = null;
+    files = [];
+    reports = [];
+    revision = -1;
+    rows = [];
+    cursor = 0;
+    for (const id of ['files','events','workers','outputs','lines','report-choice']) $(id).replaceChildren();
+    $('issues').setAttribute('aria-pressed','false');
+    $('workers').classList.remove('issues-only');
+    $('file-search').value = '';
+  }
+  if (page !== 'report' || changed) clearPreview();
+  $('error').textContent = '';
+  expand(false);
+  $('library').hidden = $('library-heading').hidden = page !== 'library';
+  $('library-tools').hidden = page !== 'library' || !$('empty').hidden;
+  $('activity').hidden = page !== 'activity';
+  $('monitor').hidden = browsing() || changed;
+  if (page === 'activity') loadRuns();
+  const back = page === 'library' ? 'activity' : page === 'activity' ? 'library' : state.from || 'activity';
+  $('back').textContent = (browsing() ? '' : '← ') + pages[back];
+  $('back').onclick = () => !browsing() && state.from ? history.back() : navigate(back);
+  liveStatus(latest || {});
+  if (!browsing()) {
+    if (changed || !selected) {
+      try {
+        const detail = await (await request('runs/' + run + '/detail')).json();
+        if (ticket !== loadingRun) return;
+        selected = detail.state;
+        $('source').replaceChildren(new Option('All sources', ''));
+        if (selected.stage) $('source').add(new Option('All workers', 'consumers'));
+        $('view').value = selected.stage ? 'activity' : 'full';
+        addLines(detail.lines, !selected.active);
+        if (selected.run === latest.run) {
+          liveStatus(selected);
+          if (selected.active) watch();
+        }
+      } catch (e) {
+        if (ticket !== loadingRun) return;
+        history.replaceState({page:'activity',run:''},'');
+        restore();
+        return error(e);
+      }
+    }
+    $('monitor').hidden = false;
+    $('pool').hidden = !['monitor','worker-heading'].includes(page);
+    $('overview').hidden = $('recent').hidden = page !== 'monitor';
+    $('worker-page').hidden = page !== 'worker-heading';
+    for (const id of ['terminal','artifacts','report']) $(id).hidden = page !== id;
+    if (page === 'terminal') {
+      $('view').value = state.view || (selected.stage ? 'activity' : 'full');
+      selectSource(state.source);
+      $('find').value = '';
+      follow(true);
+    }
+    showState(selected);
+    paintFiles();
+  }
+  updateTabs();
+  window.scrollTo(0, state.scroll || 0);
+}
+
+function updateTabs() {
+  document.body.dataset.page = page;
+  document.title = [pages[page],selected?.title,'Robot Runner'].filter(Boolean).join(' · ');
+  for (const button of sections) {
+    const id = button.dataset.page;
+    button.hidden = (['monitor','worker-heading'].includes(id) && !selected?.stage) ||
+      (id === 'report' && !reports.length && page !== id);
+    if (id === page) button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
+  }
+}
+for (const button of sections) button.onclick = () => {
+  const next = button.dataset.page;
+  if (page === 'terminal' && next === 'report' && reports.some(f => matchesSource(f,$('source').value))) {
+    openLogs($('source').value);
+  } else if (page === 'report' && next === 'terminal' && selected.stage && previewId != null) {
+    $('report-console').click();
+  } else navigate(next);
 };
-$('back').onclick = () => history.back();
-for (const link of document.querySelectorAll('nav a')) link.onclick = e => {
-  e.preventDefault();
-  navigate(link.hash.slice(1));
-};
-density();
-$('show-workers').onclick = () => navigate('worker-heading');
+window.onpopstate = restore;
 $('show-console').onclick = () => navigate('terminal');
 $('clear-source').onclick = () => {
   selectSource();
   $('source').onchange();
 };
+
+const menu = $('jump');
+function filterMenu() {
+  const term = $('jump-search').value.toLowerCase().trim();
+  let count = 0;
+  for (const button of $('destinations').children) {
+    button.hidden = !button.textContent.toLowerCase().includes(term);
+    if (!button.hidden) count++;
+  }
+  $('no-pages').hidden = !!count;
+}
+
+function openMenu() {
+  const nav = $('destinations');
+  nav.replaceChildren();
+  function entry(id, label, action, hint = '') {
+    const button = element('button',label);
+    if (hint) button.append(element('small',hint));
+    if (id === page) button.setAttribute('aria-current','page');
+    button.onclick = () => { menu.close(); action(); };
+    nav.append(button);
+  }
+  for (const id of ['library','activity']) entry(id,pages[id],()=>navigate(id));
+  if (latest?.run && latest.run !== run) entry('latest', latest.active ? 'Current run' : 'Last run',
+    () => openRun(latest), latest.title);
+  if (selected) {
+    for (const button of sections) {
+      if (!button.hidden) entry(button.dataset.page, pages[button.dataset.page], () => button.click(), selected.title);
+    }
+  }
+  entry('add','Add robot',()=>openSource('local'));
+  $('jump-search').value = '';
+  filterMenu();
+  menu.showModal();
+  $('jump-search').focus();
+}
+$('menu').onclick = openMenu;
+$('dismiss').onclick = () => menu.close();
+$('jump-search').oninput = filterMenu;
+menu.onclick = e => {
+  const r = menu.getBoundingClientRect();
+  if (e.target === menu && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom))
+    menu.close();
+};
+menu.onkeydown = e => {
+  const buttons = [...$('destinations').querySelectorAll('button:not([hidden])')];
+  if (!buttons.length) return;
+  if (e.key === 'Enter' && e.target === $('jump-search')) {
+    e.preventDefault();
+    buttons[0].click();
+  }
+  if (['ArrowDown','ArrowUp'].includes(e.key)) {
+    e.preventDefault();
+    const offset = e.key === 'ArrowDown' ? 1 : -1;
+    const index = buttons.indexOf(e.target);
+    buttons[index < 0 ? (offset === 1 ? 0 : buttons.length-1) :
+      (index + offset + buttons.length) % buttons.length].focus();
+  }
+};
+
+async function initialize() {
+  if (!history.state?.page) history.replaceState({page:'library',run:''},'');
+  try {
+    const state = await (await request('status')).json();
+    liveStatus(state);
+    await restore();
+    if (state.active && state.run !== run) watch();
+  } catch (e) { error(e); }
+}
+
+function humanSize(n) {
+  let i = 0;
+  while (n >= 1024 && i < 4) { i++; n /= 1024; }
+  return (i ? n.toFixed(1) : n) + ' ' + ['B','KiB','MiB','GiB','TiB'][i];
+}
+
+function matchesSource(file,source) {
+  return source === 'consumers' ? /^worker-\d+$/.test(file.source) : file.source === source;
+}
+
+async function loadFiles(s) {
+  revision = s.revision;
+  try {
+    const manifest = await (await request('runs/' + s.run + '/artifacts')).json();
+    if (s.run !== run || s.revision !== revision) return;
+    files = manifest;
+    const html = files.filter(f => f.kind === 'html' && f.size);
+    const folders = new Set(html.map(f => f.name.slice(0, f.name.lastIndexOf('/')+1)));
+    reports = html.concat(files.filter(f => f.kind === 'events' &&
+      (f.id === history.state.id || !folders.has(f.name.slice(0, f.name.lastIndexOf('/')+1)))));
+    for (const card of $('workers').children) {
+      card.querySelector('.logs').textContent = reports.some(f => f.source === card.value) ? 'Report →' : 'Logs →';
+    }
+    renderOutputs(selected,outcome(selected) === 'Failed');
+    if (history.state.auto && reports.length && !s.active && following && !$('find').value) {
+      history.replaceState({...history.state, page:'report', auto:false}, '');
+      return restore();
+    }
+    updateTabs();
+    paintFiles();
+  } catch (e) {
+    if (s.run === run) { revision = -1; error(e); }
+  }
+}
+
+function paintFiles() {
+  if (page === 'artifacts') filterFiles();
+  if (page !== 'report') return;
+  const choice = $('report-choice');
+  const source = history.state.source;
+  const choices = source ? reports.filter(f => matchesSource(f,source)) : reports;
+  choice.replaceChildren(...choices.map(f => new Option(f.name, f.id)));
+  const report = choices.find(f => f.id === history.state.id) || choices[0];
+  if (report) {
+    choice.value = report.id;
+    showReport(report);
+  } else {
+    $('viewer').textContent = selected.artifacts && !files.length ? 'Loading…' : 'No reports available.';
+  }
+}
+
+function filterFiles() {
+  const query = $('file-search').value.trim().toLowerCase();
+  const matches = files.filter(f => f.name.toLowerCase().includes(query));
+  const bytes = files.reduce((sum, f) => sum + f.size, 0);
+  $('size').textContent = matches.length + ' of ' + files.length + ' files · ' + humanSize(bytes) + ' total';
+  $('get-all').disabled = !files.length;
+  $('get-all').onclick = () => downloadFile($('get-all'), null, bytes);
+  const list = $('files');
+  list.replaceChildren();
+  if (!matches.length) {
+    list.append(element('div', files.length ? 'No files match this search.' : selected.active ?
+      'Files appear as reports finish and the run ends.' : 'No new files captured for this run.', 'empty-list'));
+  }
+  let offset = 0;
+  function more() {
+    const fragment = document.createDocumentFragment();
+    for (const f of matches.slice(offset, offset + 200)) {
+      const row = element('div','','file-row');
+      const name = element('div');
+      const slash = f.name.lastIndexOf('/') + 1;
+      if (slash) name.append(element('small', f.name.slice(0,slash)));
+      name.append(element('strong', f.name.slice(slash)));
+      row.append(name,element('span',humanSize(f.size)));
+      if (f.kind !== 'file') {
+        const open = element('button', 'View log', 'jump');
+        open.onclick = () => {
+          if (!reports.includes(f)) reports.push(f);
+          navigate('report',{id:f.id});
+        };
+        row.append(open);
+      }
+      const get = element('button','Download');
+      get.setAttribute('aria-label','Download ' + f.name);
+      get.onclick = () => downloadFile(get, f, f.size);
+      row.append(get);
+      fragment.append(row);
+    }
+    offset += 200;
+    if (offset < matches.length) {
+      const next = element('button','Show more files');
+      next.onclick = () => { next.remove(); more(); };
+      fragment.append(next);
+    }
+    list.append(fragment);
+  }
+  more();
+}
+$('file-search').oninput = filterFiles;
+
+async function downloadFile(button, file, bytes) {
+  const filename = file ? file.name.split('/').at(-1) : 'runner-' + run + '.zip';
+  const path = 'runs/' + run + '/artifacts' + (file ? '/' + file.id : '.zip');
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Saving…';
+  try {
+    const handle = bytes > 64*1024*1024 && window.showSaveFilePicker ?
+      await window.showSaveFilePicker({suggestedName:filename}) : null;
+    const response = await request(path);
+    if (handle) await response.body.pipeTo(await handle.createWritable());
+    else {
+      const a = element('a','');
+      a.href = URL.createObjectURL(await response.blob());
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') error(e);
+  } finally {
+    button.textContent = label;
+    button.disabled = false;
+  }
+}
+
+function clearPreview() {
+  previewRequest++;
+  previewId = undefined;
+  $('viewer').replaceChildren();
+}
+
+async function showReport(file) {
+  if (previewId === file.id) return;
+  const ticket = ++previewRequest;
+  previewId = file.id;
+  const viewer = $('viewer');
+  viewer.textContent = 'Opening report…';
+  $('get-report').onclick = () => downloadFile($('get-report'),file,file.size);
+  $('report-console').onclick = () => navigate('terminal',{source:history.state.source || (selected.stage ? file.source : ''),view:'full'});
+  try {
+    const response = await request('runs/' + run + '/reports/' + file.id);
+    if (file.kind === 'html') {
+      const html = await response.text();
+      if (ticket !== previewRequest) return;
+      const frame = document.createElement('iframe');
+      frame.title = 'Robocorp log · ' + file.name;
+      frame.setAttribute('sandbox','allow-scripts');
+      frame.referrerPolicy = 'no-referrer';
+      const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
+      // The SDK's fixed-width location column leaves no space for steps on phones.
+      const compact = `<style>@media(max-width:600px){
+        .oneRow .colLocation, body:has(.rowEntryStep) div:has(> [role=columnheader]):nth-child(2){display:none!important}
+        .oneRow .rowEntryStep {flex:1!important;min-width:0}
+      }</style>`;
+      frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' + policy + '">' + compact + html;
+      viewer.replaceChildren(frame);
+    } else {
+      const events = await response.json();
+      if (ticket !== previewRequest) return;
+      const list = element('div','','event-list');
+      for (const [time, level, message] of events) {
+        const row = element('div','','line');
+        row.append(element('time',time),element('span',level),element('div',message));
+        list.append(row);
+      }
+      if (!events.length) list.textContent = 'No readable events. Download the original file for details.';
+      viewer.replaceChildren(list);
+    }
+  } catch (e) { if (ticket === previewRequest) viewer.textContent = e.message; }
+}
+$('report-choice').onchange = () => {
+  const id = Number($('report-choice').value);
+  history.replaceState({...history.state,id},'');
+  showReport(reports.find(f => f.id === id));
+};
+$('wide').onclick = () => expand(!$('monitor').classList.contains('expanded'));
+
 function expand(value) {
   $('monitor').classList.toggle('expanded', value);
-  $('expand').textContent = value ? 'Restore' : 'Expand';
-  $('expand').setAttribute('aria-pressed', String(value));
+  for (const button of [$('expand'),$('wide')]) {
+    button.textContent = value ? 'Restore' : 'Expand';
+    button.setAttribute('aria-pressed', String(value));
+  }
 }
 for (const button of document.querySelectorAll('.stop')) button.onclick = async () => {
   const target = button.dataset.run;
@@ -712,7 +974,7 @@ for (const button of document.querySelectorAll('.stop')) button.onclick = async 
   }
   try {
     const res = await request('stop?run=' + encodeURIComponent(target), {});
-    if (button.dataset.run === target) status(await res.json());
+    if (button.dataset.run === target) liveStatus(await res.json());
   } catch (e) {
     error(e);
     watch();
@@ -720,9 +982,15 @@ for (const button of document.querySelectorAll('.stop')) button.onclick = async 
 };
 $('expand').onclick = () => expand(!$('monitor').classList.contains('expanded'));
 document.onkeydown = e => {
-  if (e.key !== 'Escape' || dialog.open || $('confirm').open) return;
+  if (document.querySelector('dialog[open]')) return;
+  if (e.key.toLowerCase() === 'j' && !e.altKey && !e.target.closest('input,textarea,select,[contenteditable]')) {
+    e.preventDefault();
+    openMenu();
+    return;
+  }
+  if (e.key !== 'Escape') return;
   if ($('monitor').classList.contains('expanded')) expand(false);
-  else if (page === 'terminal' && history.state?.from) history.back();
+  else if (['report','terminal'].includes(page) && history.state?.from) history.back();
 };
 $('follow').onclick = () => follow(!following);
 $('lines').onscroll = () => {
@@ -835,6 +1103,5 @@ async function updateLibrary(path, message = '') {
   } catch (e) { error(e); }
 }
 $('refresh').onclick = () => updateLibrary('library');
-if (history.state?.page === 'activity') navigate('activity',{restore:true});
 request('library').then(res => res.json()).then(library).catch(error);
-watch();
+initialize();

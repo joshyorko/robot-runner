@@ -8,6 +8,7 @@ from collections import deque
 from uuid import uuid4
 
 from actions.robot_utils import Redactor
+from runner.reports import directory, open_file
 
 LIMIT = 512
 MAX_LINE = 2048
@@ -24,6 +25,7 @@ class Console:
         self.lock = threading.Lock()
         self.closed = False
         self.observe = None
+        self.reports = None
         self.redactor = Redactor(
             literals=[v for k, v in os.environ.items() if _SECRET.search(k) and len(v) >= 4],
             patterns=[
@@ -58,9 +60,22 @@ class Console:
             finally:
                 self.observe = None
                 self.finished = time.time()
-                self.closed = True
+                try:
+                    if self.reports:
+                        self.reports.capture()
+                except (OSError, ValueError):
+                    self.write("runner", b"Could not finish collecting artifacts.")
+                finally:
+                    self.closed = True
 
         threading.Thread(target=drain, daemon=True).start()
+
+    def process(self, proc):
+        try:
+            self.pipe(proc.stdout)
+        finally:
+            # A task may close stdout before writing its report.
+            proc.wait()
 
     def pipe(self, output):
         with output:
@@ -74,28 +89,39 @@ class Console:
         root = run.run_dir
         offsets = {}
         partial = {}
+        next_capture = 0
         while True:
             final = run.finished
             pipeline = root / "assistant-pipeline.log"
-            files = [pipeline, *sorted((root / "logs/console").glob("*.log"))]
+            console_dir = root / "logs/console"
+            files = [pipeline]
+            try:
+                with directory(console_dir) as fd:
+                    files.extend(console_dir / name for name in sorted(os.listdir(fd)) if name.endswith(".log"))
+            except (OSError, ValueError):
+                pass
             for path in files:
                 source = "pipeline" if path == pipeline else path.stem
-                if not path.is_file() or path.is_symlink():
-                    continue
                 offset = offsets.get(path, 0)
-                if path.stat().st_size == offset and not final:
+                try:
+                    with open_file(path) as stream:
+                        stream.seek(offset)
+                        while chunk := stream.read(65536):
+                            parts = chunk.split(b"\n")
+                            parts[0] = partial.pop(path, b"") + parts[0]
+                            partial[path] = parts.pop()[:MAX_LINE + 1]
+                            for line in parts:
+                                self.write(source, line)
+                        offsets[path] = stream.tell()
+                except (OSError, ValueError):
+                    if final:
+                        self.write("runner", b"Could not read a pipeline console file.")
                     continue
-                with path.open("rb") as stream:
-                    stream.seek(offset)
-                    while chunk := stream.read(65536):
-                        parts = chunk.split(b"\n")
-                        parts[0] = partial.pop(path, b"") + parts[0]
-                        partial[path] = parts.pop()[:MAX_LINE + 1]
-                        for line in parts:
-                            self.write(source, line)
-                    offsets[path] = stream.tell()
                 if final:
                     self.write(source, partial.pop(path, b""))
             if final:
                 return
+            if self.reports and time.monotonic() >= next_capture:
+                self.reports.capture(final=False)
+                next_capture = time.monotonic() + 1
             time.sleep(0.12)

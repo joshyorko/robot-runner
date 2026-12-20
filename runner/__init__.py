@@ -11,6 +11,7 @@ import yaml
 from runner import archives
 from runner.console import Console
 from runner.processes import stop_group
+from runner.reports import Reports
 
 HOME = Path(__file__).resolve().parent.parent
 
@@ -90,6 +91,7 @@ class Session:
             report = snap["report"] or {}
             return dict(title=self.title, run=self.console.id if self.console else "", active=not snap["finished"], stage=snap["stage"],
                         total=snap["total"], done=snap["finished_items"], workers=snap["workers"],
+                        durations=snap.get("durations", {}), stage_results=snap.get("stage_results", {}),
                         verdict=report.get("verdict"), counts=report.get("counts"),
                         jatt=snap.get("jatt", False), capsule=snap.get("capsule"), jatt_error=snap.get("jatt_error", False),
                         archive_error=bool(report.get("final_archive", {}).get("error")),
@@ -103,7 +105,7 @@ class Session:
                         output=self.output if code is not None and self.output and Path(self.output).is_dir() else None)
         return {}
 
-    def start(self, robot, group, task="", org="", workers=4, *, jatt=False):
+    def start(self, robot, group, task="", org="", workers=4, *, jatt=False, reports=None):
         if self.status().get("active"):
             raise ValueError("A run is already active.")
         if jatt and (group != "pipeline" or "JATT" not in robot["tasks"]):
@@ -111,10 +113,12 @@ class Session:
         if robot["guided"] and group == "tasks" and task == "JATT":
             raise ValueError("Select Create JATT capsule and run the pipeline.")
         console = Console()
+        console.reports = reports or Reports(robot)
         if group == "pipeline":
             if not robot["guided"] or not 1 <= workers <= 16:
                 raise ValueError("Choose Fetch Repos and between 1 and 16 workers.")
             pipeline = archives.Pipeline(Path(robot["path"]))
+            console.reports.run_dir = pipeline.run_dir
             self.run_ids[robot["path"]] = pipeline.start(org, workers, jatt=jatt).run_id
             self.pipeline, self.process = pipeline, None
             self.title = f"Archive · {org}" + (" + JATT" if jatt else "")
@@ -132,10 +136,10 @@ class Session:
             self.process = launch(robot, group, task, org=org if producer else "", run_id=run_id)
             if producer:
                 self.run_ids[robot["path"]] = run_id
-            self.output = robot.get("output")
+            self.output = str(console.reports.output) if console.reports.output else None
             self.pipeline, self.stopped = None, False
             self.title = f"{robot['name']} · {task}"
-            console.follow(console.pipe, self.process.stdout)
+            console.follow(console.process, self.process)
         self.console = console
         return self.status()
 

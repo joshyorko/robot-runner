@@ -60,10 +60,24 @@ For a single task, use **Run** on the row. For a robot with several tasks,
 select **Choose task**. Review the project path before confirming the run.
 The first run can take a few minutes while RCC prepares the environment.
 
-Use **Robots** to return to your list during a run. The sidebar keeps the
-current run available. Scroll up in **Console** to pause automatic scrolling.
-**Save visible** downloads the displayed lines. When the task ends, use
-**Copy path** to copy the configured output folder if it exists.
+Click **Runner** at the top or press **J** to jump between Robots, Activity
+and the current run. Type to filter, move with the arrow keys, press Enter to
+open a page or Escape to close the menu. **Stop run** always targets the live
+job, even when you are reading an earlier run.
+
+Scroll up in **Console** to pause automatic scrolling. **Save visible**
+downloads the displayed lines. A finished task opens **Reports** when a new
+Robocorp log is available. A self-contained `log.html` runs in a sandboxed
+frame with scripts enabled and network resources blocked. Use **Expand**
+for more space. Standalone `.robolog` files have a decoded event view.
+Previews are limited to 32 MiB per file and 5,000 decoded events. The
+original files remain available in **Artifacts**.
+
+**Artifacts** lists new and changed files in the project's `artifactsDir`
+(default `output/`), including subfolders. Filter by path, download one file
+or choose **Download ZIP** for the entire snapshot. **Copy path** points at
+the original location on disk, which later runs may reuse. The snapshots
+and downloads contain original, unmasked data. Review them before sharing.
 
 - Each task uses the selected project's own manifest, working directory and RCC
   environment. Developer tasks appear under **Developer**. Supply required
@@ -80,13 +94,16 @@ current run available. Scroll up in **Console** to pause automatic scrolling.
 
 ## Review recent runs
 
-Open **Activity** to search by robot or task and filter by status. Expand a row
-to read its retained console output. The latest run also links to its live
-console or pipeline overview.
+Open **Activity** to search by robot or task and filter by status. Select a
+run to reopen its reports, console, artifacts and any pipeline details.
+Back returns to the previous view. Reloading preserves the selected run.
 
-Runner keeps up to 20 runs in memory, with at most 512 lines per run. Closing
-the browser leaves the history available. Stopping Runner clears it. Output
-folders belong to the robot, so a later run can replace files at the same path.
+Runner retains 20 runs with up to 512 console lines each. Private temporary
+files preserve captured output across runs until eviction or shutdown. Closing
+the browser leaves the history available. Runner skips links, special files,
+unsafe filenames and private queue data. Output must be inside the project.
+Scans stop at 50,000 entries per root. Copies leave 256 MiB free in temporary
+storage. Check the warning on a run for skipped files or incomplete scans.
 
 ## Optional Fetch Repos support
 
@@ -100,18 +117,20 @@ packs the reconciled result under the same run ID. Runner displays the capsule
 path after packaging succeeds. Check the repository counts for any failures.
 With the checkbox clear, Runner only runs the archive pipeline.
 
-Select a stage in **Overview** to open its full log. **Consumer** combines
-output from all workers. **JATT** opens the pipeline log. Use the back arrow
-to return to the diagram.
+**Overview** shows elapsed time from the stage changes Runner observes.
+Select a stage for its reports or console. Choose a launch
+from the report selector. **Consumer** groups worker logs. **JATT** uses
+the pipeline log. Use the back arrow to return to the diagram.
 
-**Workers** shows each worker's current or
-last repository and totals. **Show cards** adds a visual history of recent
-results. Use **Failures only** to isolate workers with errors. Select a worker
-to see its console, then use the back arrow to return. Switch from **Activity**
+**Workers** shows live cards with the current or last repository, totals and
+recent results. Use **Failures only** to isolate workers with errors. Select
+a worker to inspect its reports and console. Switch from **Highlights**
 to **Full log** to include setup and diagnostic output.
 
 After a run, **Overview** shows the run folder and any combined ZIP and capsule
-that Runner found. A partial ZIP can contain only the successful repositories.
+that Runner found. **Artifacts** also includes the run's `final/`, `artifacts/`,
+`logs/`, pipeline and stage logs, manifest and dashboard when available. The queue
+database and work item attachments stay private. A partial ZIP can contain only the successful repositories.
 Check the counts before using it. For individual tasks or guided recovery,
 run `rcc run -t AssistantOrg` in the Fetch Repos checkout.
 

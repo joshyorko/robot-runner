@@ -102,3 +102,20 @@ class CapsuleTests(unittest.TestCase):
         self.robot["tasks"] = []
         with self.assertRaisesRegex(ValueError, "JATT support"):
             Session().start(self.robot, "pipeline", org="fixture", jatt=True)
+
+    def test_timing_ignores_repeated_stage_messages_and_stops_at_exit(self):
+        with patch("runner.archives.time.monotonic", side_effect=[10, 13, 18]):
+            for line in ("producer", "producer failed rc=1", "consumers skipped pending=0", "reporter"):
+                self.run.observe("pipeline", "==> [fixture] " + line)
+        self.run.finished_at = 20
+        self.run.finished = True
+        snapshot = self.run.snapshot()
+        self.assertEqual(snapshot["durations"], {"producer": 3, "consumers": 5, "reporter": 2})
+        self.assertEqual(snapshot["stage_results"], {"producer": "failed", "consumers": "skipped"})
+
+    def test_capsule_path_must_belong_to_run(self):
+        self.start()
+        (self.root / "other.haul.tar.zst").touch()
+        state = self.finish(0, "../other.haul.tar.zst")
+        self.assertTrue(state["jatt_error"])
+        self.assertIsNone(state["capsule"])

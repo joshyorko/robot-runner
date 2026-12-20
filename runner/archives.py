@@ -5,9 +5,12 @@ import os
 import re
 import subprocess
 import threading
+import time
 import uuid
+from pathlib import Path
 
 from runner.processes import stop_group
+from runner.reports import open_file
 
 ORG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 
@@ -26,6 +29,10 @@ class Pipeline:
         self.finished = self.cancelled = False
         self.report = self.error = None
         self.stage = "starting"
+        self.stage_start = None
+        self.finished_at = None
+        self.durations = {}
+        self.stage_results = {}
         self.capsule = self.archive = None
         self.jatt_error = False
         self.workers = {}
@@ -63,14 +70,15 @@ class Pipeline:
                     subprocess.run([self.env.get("RCC") or "rcc", "run", "-t", "Reporter", "--silent"],
                                    cwd=self.root, env=self.env, stdout=out, stderr=subprocess.STDOUT,
                                    timeout=900)
-            self.report = json.loads((self.run_dir / "final/report.json").read_text())
+            with open_file(self.run_dir / "final/report.json") as stream:
+                self.report = json.load(stream)
             archive = self.run_dir / "final/all-repos.zip"
-            if archive.is_file() and not self.report.get("final_archive", {}).get("error"):
+            if self._available("final/all-repos.zip") and not self.report.get("final_archive", {}).get("error"):
                 self.archive = str(archive)
             if (self.jatt and not cancelled and self.report.get("complete")
                     and (self.report.get("success") or self.env.get("FRB_REQUIRE_SUCCESS") != "1")):
                 haul = self.report.get("jatt", {}).get("haul")
-                if code or not haul or not (self.run_dir / haul).is_file():
+                if code or not self._available(haul) or not haul.endswith(".haul.tar.zst"):
                     self.jatt_error = True
                     self.error = "JATT did not produce a capsule."
                 else:
@@ -80,7 +88,17 @@ class Pipeline:
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             self.error = str(exc)
         finally:
+            self.finished_at = time.monotonic()
             self.finished = True
+
+    def _available(self, relative):
+        if not isinstance(relative, str) or Path(relative).is_absolute():
+            return False
+        try:
+            with open_file(self.run_dir / relative):
+                return True
+        except (OSError, ValueError):
+            return False
 
     def cancel(self):
         with self.stop_lock:
@@ -92,8 +110,15 @@ class Pipeline:
         # Use the same incremental stream as the console. No queue or SDK access.
         if source == "pipeline" and line.startswith("==> ["):
             stage = line.partition("] ")[2].split()
-            if stage:
-                self.stage = "jatt" if self.jatt and stage[0] == "done" else stage[0]
+            if stage and stage[0] in {"producer", "consumers", "reporter", "done"}:
+                name = "jatt" if self.jatt and stage[0] == "done" else stage[0]
+                if name != self.stage:
+                    now = time.monotonic()
+                    if self.stage_start is not None:
+                        self.durations[self.stage] = now - self.stage_start
+                    self.stage, self.stage_start = name, now
+                if len(stage) > 1 and stage[1] in {"failed", "skipped"}:
+                    self.stage_results[name] = stage[1]
             for word in stage:
                 if word.startswith("pending=") and word[8:].isdigit():
                     self.total = int(word[8:])
@@ -117,7 +142,11 @@ class Pipeline:
         workers = [dict(w) for w in self.workers.copy().values()]
         workers.sort(key=lambda w: int(w["worker"].split("-")[-1]))
         counts = (self.report or {}).get("counts", {})
+        durations = self.durations.copy()
+        if self.stage_start is not None and self.stage != "done":
+            durations[self.stage] = max(0, int((self.finished_at or time.monotonic()) - self.stage_start))
         return dict(finished=self.finished, stage="done" if self.finished else self.stage,
+                    durations=durations, stage_results=self.stage_results.copy(),
                     total=counts.get("accepted", self.total), workers=workers,
                     finished_items=counts.get("succeeded", 0) + counts.get("failed", 0) if counts else
                     sum(w["done"] + w["failed"] for w in workers),
