@@ -148,6 +148,16 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(preview("large.log").json()["content"]), 65536)
         self.assertIn("application/json", preview("page.html").headers["content-type"])
 
+    def test_text_preview_strips_only_a_leading_utf8_bom_and_preserves_download(self):
+        bom = b"\xef\xbb\xbf"
+        payload = bom + "résumé,東京\n".encode() + bom + b"\xff"
+        self.output.mkdir()
+        url = self.run_task(lambda: (self.output / "results.csv").write_bytes(payload))
+        file = url + "/artifacts/0"
+        preview = self.client.get(file + "/text")
+        self.assertEqual(preview.json(), {"content": "résumé,東京\n\ufeff\ufffd", "truncated": False})
+        self.assertEqual(self.client.get(file).content, payload)
+
     def test_standalone_sdk_log_decoded_and_masked(self):
         messages = []
         with log.add_in_memory_log_output(messages.append):

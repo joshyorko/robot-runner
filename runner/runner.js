@@ -20,8 +20,12 @@ async function request(path, body) {
   });
   if (res.status === 403) throw Error('Open the link printed by RCC to reconnect.');
   if (!res.ok) {
-    const {detail} = await res.json();
-    throw Error(typeof detail === 'string' ? detail : 'Check the selected task and its inputs.');
+    const data = res.headers.get('content-type')?.includes('application/json')
+      ? await res.json().catch(() => null) : null;
+    const message = typeof data?.detail === 'string' ? data.detail :
+      res.status >= 500 ? 'Runner could not complete the request (' + res.status + ').' :
+      'Check the selected task and its inputs.';
+    throw Object.assign(Error(message), {status:res.status});
   }
   return res;
 }
@@ -1237,6 +1241,35 @@ function visibleFiles() {
     (!source || f.source === source) && f.name.toLowerCase().includes(query));
 }
 
+async function readPreview(file) {
+  const path = 'runs/'+run+'/artifacts/'+file.id;
+  try {
+    return await (await request(path+'/text')).json();
+  } catch (e) {
+    if (!(e.status >= 500 || e instanceof SyntaxError)) throw e;
+  }
+
+  // A failed preview must not require buffering an entire download.
+  const limit = 64 * 1024;
+  const response = await request(path);
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(Math.min(file.size,limit));
+  let offset = 0;
+  try {
+    while (offset < bytes.length) {
+      const {value,done} = await reader.read();
+      if (done) throw Error('Incomplete preview. Download the original file.');
+      const part = value.subarray(0,bytes.length-offset);
+      bytes.set(part,offset);
+      offset += part.length;
+    }
+  } finally {
+    await reader.cancel();
+  }
+  if (bytes.includes(0)) throw Error('No text preview. Download the original file.');
+  return {content:new TextDecoder().decode(bytes),truncated:file.size > limit};
+}
+
 function previewButton(file, row) {
   const button = element('button','Preview','jump');
   button.setAttribute('aria-expanded','false');
@@ -1258,7 +1291,7 @@ function previewButton(file, row) {
     preview.append(body);
     row.after(preview);
     try {
-      const data = await (await request('runs/'+run+'/artifacts/'+file.id+'/text')).json();
+      const data = await readPreview(file);
       body.textContent = data.content || 'Empty file';
       if (data.truncated) preview.prepend(element('small','Showing the first 64 KiB. Download for the full file.'));
     } catch (e) { body.textContent = e.message; }

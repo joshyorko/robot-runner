@@ -322,7 +322,9 @@ class Download:
         data = os.pread(self.file.fileno(), min(TEXT_PREVIEW, item["size"]), item["offset"])
         if b"\0" in data:
             raise ValueError
-        return dict(content=data.decode("utf-8-sig", errors="replace"), truncated=item["size"] > len(data))
+        # Some RCC environments cannot load the optional utf-8-sig codec.
+        content = data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
+        return dict(content=content, truncated=item["size"] > len(data))
 
     def chunks(self, item):
         offset, size = item["offset"], item["size"]
