@@ -34,6 +34,7 @@ class Source(BaseModel):
     kind: Literal["local", "github", "bundle"]
     source: str
     ref: str = ""
+    destination: str = ""
 
 
 def create_app(origin, key, *, home=None):
@@ -94,10 +95,10 @@ def create_app(origin, key, *, home=None):
         if item.kind == "local":
             return await change(library.update, "add", value)
         async with importing:
-            return await change(library.import_robot, item.kind, value, item.ref.strip())
+            return await change(library.import_robot, item.kind, value, item.ref.strip(), "", item.destination)
 
     @app.post("/library/bundle")
-    async def upload(request: Request, filename: str):
+    async def upload(request: Request, filename: str, destination: str = ""):
         async with importing:
             with tempfile.NamedTemporaryFile(dir=library.home) as bundle:
                 async for chunk in request.stream():
@@ -105,7 +106,7 @@ def create_app(origin, key, *, home=None):
                         raise HTTPException(413, "For bundles over 1 GiB, enter the local file path.")
                     bundle.write(chunk)
                 bundle.flush()
-                return await change(library.import_robot, "bundle", bundle.name, "", filename)
+                return await change(library.import_robot, "bundle", bundle.name, "", filename, destination)
 
     @app.post("/library/remove")
     async def remove(path: str):

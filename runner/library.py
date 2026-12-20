@@ -67,7 +67,11 @@ class Library:
         self.file = self.home / "library.json"
         self.update()
 
-    def import_robot(self, kind, source, ref="", filename=""):
+    def import_robot(self, kind, source, ref="", filename="", destination=""):
+        folder = Path(destination.strip() or self.current["destination"]).expanduser()
+        if not folder.is_absolute():
+            raise ValueError("Use an absolute download folder or a path starting with ~/.")
+        folder = folder.resolve()
         if kind == "github":
             repo = github(source, ref)
             name = repo.split("/")[1]
@@ -80,12 +84,15 @@ class Library:
             with bundle.open("rb") as stream:
                 identity = "bundle:" + hashlib.file_digest(stream, "sha256").hexdigest()
         name = re.sub(r"[^\w.-]", "-", name).strip(".")[:100] or "robot"
-        parent = self.home / "imports" / hashlib.sha256(identity.encode()).hexdigest()[:24]
-        if parent.is_dir():
-            for saved in parent.iterdir():
-                if saved.is_dir() and not saved.is_symlink():
-                    return self.update("add", str(saved), kind, ref)
-        with tempfile.TemporaryDirectory(dir=self.home) as tmp:
+        key = hashlib.sha256(identity.encode()).hexdigest()[:24]
+        for path, previous in self.imports.items():
+            saved = Path(path)
+            if (previous == key and saved.parent == folder and saved.is_dir()
+                    and not saved.is_symlink()):
+                return self.update("add", path, kind, ref, key)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Keep staging on the destination filesystem, including external drives.
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".runner-") as tmp:
             stage = Path(tmp)
             if kind == "github":
                 project = pull(repo, ref, stage)
@@ -97,14 +104,15 @@ class Library:
                     raise ValueError("RCC couldn't unpack this file. Choose a bundle made with rcc robot bundle.")
             if not catalog(project)["robots"]:
                 raise ValueError("No runnable robot.yaml found in the project or its immediate folders.")
-            parent.mkdir(parents=True, exist_ok=True)
-            target = parent / name
-            if target.exists():
-                raise ValueError(f"Already downloaded. Add the existing local folder at {target}")
+            target = folder / name
+            if os.path.lexists(target):
+                target = folder / f"{name}-{key[:8]}"
+            if os.path.lexists(target):
+                raise ValueError(f"Folder already exists. Choose another destination or add {target} locally.")
             project.rename(target)
-        return self.update("add", str(target), kind, ref)
+        return self.update("add", str(target), kind, ref, key)
 
-    def update(self, action="refresh", path="", kind="local", ref=""):
+    def update(self, action="refresh", path="", kind="local", ref="", import_key=None):
         # Serialize only catalog changes, never a network pull or an active task.
         with (self.home / "library.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -132,6 +140,9 @@ class Library:
                     raise ValueError("Cannot read that folder.") from exc
                 if not added["robots"]:
                     raise ValueError("No runnable robot.yaml found here or one folder down.")
+                if import_key:
+                    state["destination"] = str(Path(path).parent)
+                    state.setdefault("imports", {})[path] = import_key
                 sources.setdefault(path, {"kind": kind, "ref": ref})
                 hidden.difference_update(r["path"] for r in added["robots"])
             elif action == "remove":
@@ -154,6 +165,8 @@ class Library:
                 with tempfile.NamedTemporaryFile("w", dir=self.home, delete=False) as out:
                     json.dump(state, out)
                 os.replace(out.name, self.file)
-            self.current = dict(skipped=skipped,
+            self.imports = state.get("imports", {})
+            self.current = dict(destination=state.get("destination", str(Path.home() / "robots")),
+                                skipped=skipped,
                                 robots=[r for p, r in robots.items() if p not in hidden])
             return self.current

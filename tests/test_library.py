@@ -15,6 +15,9 @@ class LibraryTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        mock_home = patch("runner.library.Path.home", return_value=self.root)
+        mock_home.start()
+        self.addCleanup(mock_home.stop)
         self.home = self.root / "data"
         self.first = self.root / "initial"
         self.robot(self.first)
@@ -112,7 +115,7 @@ class LibraryTests(unittest.TestCase):
         with patch("runner.library.run_import", side_effect=import_repo):
             robots = self.add("github", "user/repo", "v2").json()["robots"]
         self.assertEqual([r["name"] for r in robots], ["repo"])
-        self.assertFalse(list(self.home.rglob("partial")))
+        self.assertFalse(list(self.root.rglob("partial")))
 
     def test_upload_and_bundle_path_share_one_copy(self):
         def unpack(args):
@@ -129,8 +132,29 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
         robot = result.json()["robots"][-1]
         self.assertEqual(robot["kind"], "bundle")
-        self.assertTrue(Path(robot["path"]).is_relative_to(self.home / "imports"))
+        self.assertEqual(Path(robot["path"]), self.root / "robots" / "my-robot")
         self.assertFalse(Path(run.call_args.args[0][4]).exists())
+
+    def test_destination_survives_restart_and_preserves_existing_checkout(self):
+        folder = self.root / "projects with spaces"
+        existing = folder / "demo"
+        self.robot(existing)
+        with patch("runner.library.pull", side_effect=lambda repo, ref, stage: self.make_project(stage)):
+            result = self.client.post("/library/add", json=dict(
+                kind="github", source="owner/demo", destination=str(folder)))
+            saved = Path(result.json()["robots"][-1]["path"])
+            self.assertNotEqual(saved, existing)
+            self.assertTrue((existing / "robot.yaml").exists())
+            self.assertEqual(saved.parent, folder)
+            self.client = self.connect()
+            self.assertEqual(self.client.get("/library").json()["destination"], str(folder))
+            other = self.add("github", "owner/other").json()["robots"][-1]
+            self.assertEqual(Path(other["path"]), folder / "other")
+
+    def make_project(self, stage):
+        project = stage / "checkout"
+        self.robot(project)
+        return project
 
     def test_mutations_need_session_key(self):
         self.client.headers.clear()
