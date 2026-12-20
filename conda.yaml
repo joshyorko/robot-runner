@@ -12,3 +12,17 @@ rcc:
         - uvicorn==0.58.0
         - actions-robot-utils==0.1.0
         - httpx==0.29.0
+
+# Pin the official npm tarball. Only the two ESM files
+# and license are staged in Holotree. Runner never contacts npm at runtime.
+rccPostInstall:
+  - >-
+    python -c "import base64, gzip, hashlib, io, pathlib, sys, tarfile, urllib.request;
+    data = urllib.request.urlopen('https://registry.npmjs.org/three/-/three-0.180.0.tgz', timeout=45).read(10000000);
+    digest = 'o+qycAMZrh+TsE01GqWUxUIKR1AL0S8pq7zDkYOQw8GqfX8b8VoCKYUoHbhiX5j+7hr8XsuHDVU6+gkQJQKg9w==';
+    hashlib.sha512(data).digest() == base64.b64decode(digest) or sys.exit('Three.js integrity check failed');
+    archive = tarfile.open(fileobj=io.BytesIO(data), mode='r:gz');
+    dest = pathlib.Path(sys.prefix) / 'share' / 'runner-three';
+    dest.mkdir(parents=True, exist_ok=True);
+    names = ['build/three.core.min.js', 'build/three.module.min.js', 'LICENSE'];
+    [(dest / (pathlib.Path(name).name + '.gz')).write_bytes(gzip.compress(archive.extractfile('package/' + name).read(), mtime=0)) for name in names]"

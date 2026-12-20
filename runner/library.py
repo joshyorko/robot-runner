@@ -124,7 +124,7 @@ class Library:
                 # The original format inserted a default folder before any user additions.
                 first = next(iter(sources), None)
                 parent = HOME.parent
-                defaults = {HOME, parent / "robots", parent / "fetch-repos-bot"}
+                defaults = {HOME, parent / "robots"}
                 if parent.name == "robots":
                     defaults.add(parent)
                 if first and Path(first) in defaults and sources[first]["kind"] == "local":

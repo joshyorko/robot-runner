@@ -19,7 +19,7 @@ MAX_ENTRIES = 50000
 RESERVE = 256 * 1024 * 1024
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 RUN_FOLDERS = {"logs", "artifacts", "final"}
-RUN_FILES = {"assistant-pipeline.log", "stages.log", "dashboard.html", "manifest.json"}
+RUN_FILES = {"stages.log", "dashboard.html", "manifest.json"}
 PRIVATE = re.compile(r"(?:work[-_]?items?|queue)(?:\.(?:db|sqlite3?)(?:-.*)?|_files)$", re.I)
 
 
@@ -73,7 +73,7 @@ def files(root, warnings, *, pipeline=False, live=False):
                     if pipeline and not parent.parts:
                         if live and name != "logs":
                             continue
-                        if name not in RUN_FOLDERS | RUN_FILES and not name.endswith(".haul.tar.zst"):
+                        if name not in RUN_FOLDERS | RUN_FILES and not name.endswith((".zip", ".tar.gz", ".tar.zst")):
                             continue
                     if PRIVATE.fullmatch(name):
                         warnings.add("Private queue files are excluded.")
@@ -130,6 +130,9 @@ def order(item):
 class Reports:
     def __init__(self, robot, run_dir=None):
         self.run_dir = run_dir
+        self.run_before = {}
+        self.watch_root = None
+        self.existing = set()
         root = Path(robot["path"])
         self.output = Path(robot.get("output") or root / "output")
         self.warnings = set()
@@ -149,11 +152,36 @@ class Reports:
         self.closed = False
         self.version = 0
 
+    def watch(self, folder, run_id):
+        """Only observe project-owned output. Never create a run or choose an ID."""
+        try:
+            if run_id and re.fullmatch(r"[\w-]{1,128}", run_id):
+                directory_path = folder / run_id
+                self.run_before = dict(files(directory_path, self.warnings, pipeline=True))
+                self.run_dir = directory_path
+            else:
+                try:
+                    with directory(folder) as fd:
+                        self.existing = set(os.listdir(fd))
+                except FileNotFoundError:
+                    pass
+                self.watch_root = folder
+        except (ScanError, OSError, ValueError):
+            self.warnings.add("Workflow files unavailable. Check the original folder.")
+
+    def observe_run(self, line):
+        if self.watch_root and not self.run_dir:
+            match = re.search(r"(?:^==> \[|\brun=)([\w-]{1,128})(?:\]|\s|$)", line)
+            if match and match[1] not in self.existing:
+                self.run_dir = self.watch_root / match[1]
+
     def capture(self, *, final=True):
         warnings = set()
         if self.run_dir:
             try:
                 for path, sig in files(self.run_dir, warnings, pipeline=True, live=not final):
+                    if self.run_before.get(path) == sig:
+                        continue
                     source = path.parts[1] if len(path.parts) > 2 and path.parts[0] == "logs" else "pipeline"
                     self._save(self.run_dir / path, str(path), sig, source, final, warnings)
             except ScanError as exc:
@@ -169,6 +197,7 @@ class Reports:
                 warnings.add(str(exc))
         if final:
             self.before.clear()
+            self.run_before.clear()
             with self.lock:
                 self.warnings.update(warnings)
                 self.version += 1

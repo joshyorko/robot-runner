@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
+from runner.reports import Reports
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
@@ -37,61 +37,10 @@ class RunnerTests(unittest.TestCase):
         other, = library["robots"]
         self.assertEqual(library["skipped"], [self.root.name])
         self.assertEqual(catalog(HOME)["robots"], [])
-        self.assertFalse(other["guided"])
+        self.assertFalse(other["workitems"])
         self.assertEqual(other["tasks"], ["Run Task"])
         self.assertEqual(other["devTasks"], ["Check"])
         self.assertEqual(catalog(self.robot)["robots"][0], other)
-
-    def test_same_folder_name_does_not_grant_pipeline(self):
-        self.robot.rename(self.root / "fetch-repos-bot")
-        other = catalog(self.root)["robots"][0]
-        with self.assertRaises(ValueError):
-            Session().start(other, "pipeline", org="fixture")
-
-    def fetch_robot(self, name="fetch-repos-bot"):
-        path = self.root / name
-        (path / "scripts").mkdir(parents=True)
-        (path / "fetchbot").mkdir()
-        (path / "scripts/run_pipeline.sh").touch()
-        (path / "fetchbot/launch.py").touch()
-        (path / "robot.yaml").write_text(
-            "tasks: {Producer: {}, Consumer: {}, Reporter: {}, QueueStatus: {}, AssistantOrg: {}}\n"
-            "devTasks: {Seed: {}}\n")
-        item = catalog(path)["robots"][0]
-        self.assertTrue(item["guided"])
-        return item
-
-    def test_producer_and_follow_up_share_run_without_leaking_to_other_robots(self):
-        session = Session()
-        home = self.fetch_robot()
-        self.assertIn("Seed", home["devTasks"])
-        self.assertNotIn("Seed", home["tasks"])
-        with patch.dict("os.environ", {"FRB_INPUT_FILE": "old.json", "FRB_RUN_ID": ""}), \
-                patch("runner.subprocess.Popen") as popen:
-            popen.return_value.poll.return_value = 0
-            popen.return_value.stdout = io.BytesIO()
-            session.start(home, "tasks", "Producer", org="fixture")
-            env = popen.call_args.kwargs["env"]
-            self.assertEqual(env["FRB_ORG"], "fixture")
-            self.assertNotIn("FRB_INPUT_FILE", env)
-            self.assertTrue(env["FRB_RUN_ID"])
-            for task in ("QueueStatus", "Consumer", "Reporter"):
-                popen.return_value.stdout = io.BytesIO()
-                session.start(home, "tasks", task)
-                self.assertEqual(popen.call_args.kwargs["env"]["FRB_RUN_ID"], env["FRB_RUN_ID"])
-            popen.return_value.stdout = io.BytesIO()
-            session.start(self.item, "tasks", "Run Task")
-            self.assertEqual(popen.call_args.kwargs["env"]["FRB_RUN_ID"], "")
-
-    def test_two_checkouts_do_not_share_a_run_id(self):
-        session = Session()
-        one, two = self.fetch_robot("first"), self.fetch_robot("second")
-        with patch.dict("os.environ", {"FRB_RUN_ID": ""}), patch("runner.subprocess.Popen") as popen:
-            popen.return_value.poll.return_value = 0
-            for target in (one, two):
-                popen.return_value.stdout = io.BytesIO()
-                session.start(target, "tasks", "Producer", org="fixture")
-            self.assertEqual(len(set(session.run_ids.values())), 2)
 
     def test_run_in_target_directory_and_report_failure(self):
         session = Session()
@@ -141,26 +90,6 @@ class RunnerTests(unittest.TestCase):
                 response = client.post("/start", json={"path": str(path), "group": "tasks", "task": task})
                 self.assertEqual(response.status_code, 400)
             popen.assert_not_called()
-
-    def test_guided_run_has_worker_limits(self):
-        home = self.fetch_robot()
-        for count in (0, 17):
-            with self.assertRaises(ValueError):
-                Session().start(home, "pipeline", org="fixture", workers=count)
-
-    def test_pipeline_status_keeps_verification_separate_from_zip_creation(self):
-        session = Session()
-        counts = {"expected": 4, "succeeded": 4}
-        report = {"verdict": "success", "counts": counts, "final_archive": {"error": "write failed"}}
-        session.pipeline = SimpleNamespace(snapshot=lambda: {
-            "report": report, "finished": True, "stage": "done", "total": 4, "finished_items": 4,
-            "workers": [], "error": None, "cancelled": False, "run_dir": str(self.root),
-        })
-        status = session.status()
-        self.assertEqual(status["counts"], counts)
-        self.assertTrue(status["archive_error"])
-        report["final_archive"] = {"repositories": 4}
-        self.assertFalse(session.status()["archive_error"])
 
     def test_console_limits_and_filters_before_retaining(self):
         with patch.dict("os.environ", {"GITHUB_TOKEN": "synthetic-value"}):
@@ -219,7 +148,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual([line[-1] for line in lines], ["attempt 1", "[REDACTED]"])
 
     def test_pipeline_reads_only_new_bytes_and_masks_split_values(self):
-        run = SimpleNamespace(run_dir=self.root, finished=False)
+        finished = Mock(side_effect=[False, True])
         worker = self.root / "logs/console/worker-1.log"
         worker.parent.mkdir(parents=True)
         worker.write_text("processing\npassword=arti")
@@ -229,11 +158,11 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual([row[-1] for row in console.after(0)], ["processing"])
             with worker.open("a") as output:
                 output.write("ficial\narchived")
-            (self.root / "assistant-pipeline.log").write_text("done\n")
-            run.finished = True
+
 
         with patch("runner.console.time.sleep", finish):
-            console.pipeline(run)
+            console.reports = Reports({"path": str(self.root)}, self.root)
+            console.pipeline(finished)
         self.assertEqual([row[2:] for row in console.after(0)],
-                         [("worker-1", "processing"), ("pipeline", "done"),
+                         [("worker-1", "processing"),
                           ("worker-1", "[REDACTED]"), ("worker-1", "archived")])

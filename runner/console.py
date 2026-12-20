@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from actions.robot_utils import Redactor
 from runner.reports import directory, open_file
+from runner.live import LiveLog
 
 LIMIT = 512
 MAX_LINE = 2048
@@ -25,6 +26,7 @@ class Console:
         self.lock = threading.Lock()
         self.closed = False
         self.observe = None
+        self.workflow = None
         self.reports = None
         self.redactor = Redactor(
             literals=[v for k, v in os.environ.items() if _SECRET.search(k) and len(v) >= 4],
@@ -35,10 +37,18 @@ class Console:
             ],
         )
 
+        self.live = LiveLog(self.redactor)
+
     def write(self, source, data):
         line = _ANSI.sub("", data.decode(errors="replace")).rstrip()
         if line:
             message = self.redactor.text(line) if len(data) <= MAX_LINE else "[long line omitted]"
+            if self.reports and source in {"rcc", "pipeline"}:
+                self.reports.observe_run(message)
+            if self.workflow and source in {"rcc", "pipeline"}:
+                actor = re.match(r"\[((?:worker|consumer)[-_ ]?\d{1,8})\] ", message, re.I)
+                if actor:
+                    source = actor[1]
             if self.observe:
                 self.observe(source, message)
             with self.lock:
@@ -58,11 +68,14 @@ class Console:
             except OSError:
                 self.write("runner", b"Could not read further output.")
             finally:
+                self.live.close()
                 self.observe = None
                 self.finished = time.time()
                 try:
                     if self.reports:
                         self.reports.capture()
+                    if self.workflow:
+                        self.workflow.finish(self.reports)
                 except (OSError, ValueError):
                     self.write("runner", b"Could not finish collecting artifacts.")
                 finally:
@@ -71,40 +84,53 @@ class Console:
         threading.Thread(target=drain, daemon=True).start()
 
     def process(self, proc):
+        watcher = None
+        if self.workflow and (self.reports.run_dir or self.reports.watch_root):
+            drained = threading.Event()
+            watcher = threading.Thread(target=self.pipeline, args=(drained.is_set,), daemon=True)
+            watcher.start()
         try:
             self.pipe(proc.stdout)
         finally:
             # A task may close stdout before writing its report.
             proc.wait()
+            if watcher:
+                drained.set()
+                watcher.join()
 
     def pipe(self, output):
         with output:
             while line := output.readline(MAX_LINE + 1):
-                self.write("rcc", line)
+                self.write("pipeline" if self.workflow and self.workflow.launcher else "rcc", line)
                 while line and not line.endswith(b"\n"):
                     line = output.readline(65536)
 
-    def pipeline(self, run):
+    def pipeline(self, finished):
         # Pipeline files are append-only. Retain partial lines until a newline or exit.
-        root = run.run_dir
-        offsets = {}
+        while not self.reports.run_dir:
+            if finished() and not self.reports.run_dir:
+                return
+            time.sleep(0.1)
+        root = self.reports.run_dir
+        offsets = {root / path: sig[-1] for path, sig in self.reports.run_before.items()}
         partial = {}
         next_capture = 0
         while True:
-            final = run.finished
-            pipeline = root / "assistant-pipeline.log"
+            final = finished()
             console_dir = root / "logs/console"
-            files = [pipeline]
+            files = []
             try:
                 with directory(console_dir) as fd:
                     files.extend(console_dir / name for name in sorted(os.listdir(fd)) if name.endswith(".log"))
             except (OSError, ValueError):
                 pass
             for path in files:
-                source = "pipeline" if path == pipeline else path.stem
+                source = path.stem
                 offset = offsets.get(path, 0)
                 try:
                     with open_file(path) as stream:
+                        if os.fstat(stream.fileno()).st_size < offset:
+                            offset = 0
                         stream.seek(offset)
                         while chunk := stream.read(65536):
                             parts = chunk.split(b"\n")

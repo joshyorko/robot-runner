@@ -1,15 +1,18 @@
 """Local RCC library. Reading a manifest never imports the target robot."""
 
 import os
+import json
 import subprocess
+import re
 import threading
-import uuid
 from pathlib import Path
 
 import yaml
 
-from runner import archives
+from runner.discovery import discover, read
+from runner.workflow import Workflow
 from runner.console import Console
+from runner.live import PORT
 from runner.processes import stop_group
 from runner.reports import Reports
 
@@ -31,7 +34,8 @@ def catalog(folder):
                 continue
             if manifest.stat().st_size > 1024 * 1024:
                 raise ValueError
-            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            raw = manifest.read_text(encoding="utf-8")
+            data = yaml.safe_load(raw)
             if not isinstance(data, dict):
                 raise ValueError
             groups = {}
@@ -45,102 +49,110 @@ def catalog(folder):
             outputs = data.get("artifactsDir")
             if isinstance(outputs, str) and outputs and "\0" not in outputs:
                 groups["output"] = str(path / outputs)
-            robots.append(dict(name=path.name, path=str(path), guided=archives.supported(path, groups["tasks"]), **groups))
+            robots.append(dict(name=path.name, path=str(path), **groups, **discover(path, data, raw)))
         except (OSError, ValueError, yaml.YAMLError, RecursionError):
             skipped.append(path.name)
     return dict(folder=str(root), robots=robots, skipped=skipped)
 
 
-def launch(robot, group, task, *, org="", run_id=None):
-    if group not in ("tasks", "devTasks") or task not in robot[group]:
-        raise ValueError("Choose a listed task.")
+def launch(robot, group, task, *, env, environment=""):
     root = Path(robot["path"])
-    command = [os.getenv("RCC") or "rcc", "run", "-s", "robot-runner-target", "-r", str(root / "robot.yaml")]
-    if group == "devTasks":
-        command.append("--dev")
-    command.extend(["-t", task, "--silent"])
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-    if robot["guided"]:
-        env["FRB_LIVE_CONSOLE"] = "1"
-    if run_id:
-        env["FRB_RUN_ID"] = run_id
-    if org:
-        env.pop("FRB_INPUT_FILE", None)
-        env["FRB_ORG"] = org
+    if group == "workflows":
+        if not read(root, task):
+            raise ValueError("Refresh the library to check this workflow.")
+        command = ["bash", "--", task]
+    else:
+        command = [os.getenv("RCC") or "rcc", "run", "-s", "robot-runner-target", "-r", str(root / "robot.yaml")]
+        if group == "devTasks":
+            command.append("--dev")
+        if environment:
+            command.extend(["-e", str(root / environment)])
+        command.extend(["-t", task, "--silent"])
     return subprocess.Popen(command, cwd=root, start_new_session=True, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            env=env)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+
+
+def parameters(choice, inputs):
+    if inputs.keys() - set(choice["fields"]):
+        raise ValueError("Choose a listed input.")
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    for name, value in inputs.items():
+        if not value or len(value) > 1024 or not value.isprintable():
+            raise ValueError("Check the task inputs.")
+        if name.endswith(("MAX_WORKERS", "WORKER_COUNT")) and not re.fullmatch(r"(?:[1-9]|1[0-6])", value):
+            raise ValueError("Choose between 1 and 16 workers.")
+        if name.endswith("RUN_ID") and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+            raise ValueError("Use a plain run identifier.")
+        env[name] = value
+    return env
 
 
 class Session:
     """One active launch across browser tabs. Called from the app event loop."""
 
     def __init__(self):
-        self.output = None
         self.process = None
-        self.pipeline = None
+        self.workflow = None
         self.title = ""
         self.stopped = False
         self.console = None
-        self.run_ids = {}
         self.stopping = threading.Lock()
 
     def status(self):
-        if self.pipeline:
-            snap = self.pipeline.snapshot()
-            report = snap["report"] or {}
-            return dict(title=self.title, run=self.console.id if self.console else "", active=not snap["finished"], stage=snap["stage"],
-                        total=snap["total"], done=snap["finished_items"], workers=snap["workers"],
-                        durations=snap.get("durations", {}), stage_results=snap.get("stage_results", {}),
-                        verdict=report.get("verdict"), counts=report.get("counts"),
-                        jatt=snap.get("jatt", False), capsule=snap.get("capsule"), jatt_error=snap.get("jatt_error", False),
-                        archive_error=bool(report.get("final_archive", {}).get("error")),
-                        failed=bool(snap["error"]),
-                        stopped=snap["cancelled"], path=snap["run_dir"],
-                        zip=snap.get("zip"))
-        if self.process:
-            code = self.process.poll()
-            return dict(title=self.title, run=self.console.id, active=code is None or self.stopping.locked(),
-                        code=code, stopped=self.stopped,
-                        output=self.output if code is not None and self.output and Path(self.output).is_dir() else None)
-        return {}
+        if not self.process:
+            return {}
+        code = self.process.poll()
+        reports = self.console.reports
+        output = reports.output
+        state = dict(title=self.title, run=self.console.id, active=code is None or self.stopping.locked(),
+                     code=code, stopped=self.stopped, path=str(reports.run_dir) if reports.run_dir else None,
+                     output=str(output) if code is not None and output and output.is_dir() else None)
+        if self.workflow:
+            state.update(self.workflow.snapshot())
+        return state
 
-    def start(self, robot, group, task="", org="", workers=4, *, jatt=False, reports=None):
+    def start(self, robot, group, task="", *, inputs=None, environment="", reports=None):
         if self.status().get("active"):
             raise ValueError("A run is already active.")
-        if jatt and (group != "pipeline" or "JATT" not in robot["tasks"]):
-            raise ValueError("Choose a Fetch Repos pipeline with JATT support.")
-        if robot["guided"] and group == "tasks" and task == "JATT":
-            raise ValueError("Select Create JATT capsule and run the pipeline.")
+        choice = next((c for c in robot["choices"] if (c["group"], c["task"]) == (group, task)), None)
+        if not choice:
+            raise ValueError("Choose a listed task or workflow.")
+        root = Path(robot["path"])
+        configured = {}
+        if environment:
+            if group == "workflows" or environment not in robot["environments"]:
+                raise ValueError("Choose a listed work-item environment.")
+            configured = json.loads(read(root, environment))
+            if not isinstance(configured, dict):
+                raise ValueError("Choose a valid work-item environment.")
+        env = parameters(choice, inputs or {})
         console = Console()
         console.reports = reports or Reports(robot)
-        if group == "pipeline":
-            if not robot["guided"] or not 1 <= workers <= 16:
-                raise ValueError("Choose Fetch Repos and between 1 and 16 workers.")
-            pipeline = archives.Pipeline(Path(robot["path"]))
-            console.reports.run_dir = pipeline.run_dir
-            self.run_ids[robot["path"]] = pipeline.start(org, workers, jatt=jatt).run_id
-            self.pipeline, self.process = pipeline, None
-            self.title = f"Archive · {org}" + (" + JATT" if jatt else "")
-            console.observe = pipeline.observe
-            console.follow(console.pipeline, pipeline)
-        else:
-            run_id = None
-            producer = robot["guided"] and group == "tasks" and task == "Producer"
-            if producer:
-                if org and not archives.ORG_RE.fullmatch(org):
-                    raise ValueError("Enter a GitHub user or organization.")
-                run_id = os.getenv("FRB_RUN_ID") or f"run-{uuid.uuid4().hex}"
-            elif robot["guided"] and task in {"QueueStatus", "Consumer", "Reporter", "Dashboard", "InspectQueue"}:
-                run_id = self.run_ids.get(robot["path"])
-            self.process = launch(robot, group, task, org=org if producer else "", run_id=run_id)
-            if producer:
-                self.run_ids[robot["path"]] = run_id
-            self.output = str(console.reports.output) if console.reports.output else None
-            self.pipeline, self.stopped = None, False
-            self.title = f"{robot['name']} · {task}"
-            console.follow(console.process, self.process)
-        self.console = console
+        scope = choice.get("scope")
+        if scope:
+            state = root / (env.get(scope["state"]) or scope["folder"])
+            if ".." not in state.parts and state.is_relative_to(root):
+                console.reports.watch(state / "runs", env.get(scope["run"]))
+        workflow = Workflow(choice)
+        if PORT not in configured:
+            console.live.start(env)
+        try:
+            proc = launch(robot, group, task, env=env, environment=environment)
+        except BaseException:
+            console.live.close()
+            raise
+        self.process, self.console, self.workflow = proc, console, workflow
+        self.stopped = False
+        self.title = f"{robot['name']} · {task}"
+        console.workflow = workflow
+        console.observe = workflow.observe
+        try:
+            console.follow(console.process, proc)
+        except RuntimeError:
+            console.live.close()
+            stop_group(proc)
+            console.closed = True
+            raise
         return self.status()
 
     def stop(self, run=None):
@@ -148,12 +160,11 @@ class Session:
             raise ValueError("This run has ended. Refresh to see the current run.")
         if not self.status().get("active"):
             return
-        if self.pipeline:
-            self.pipeline.cancel()
-        elif self.stopping.acquire(blocking=False):
+        if self.stopping.acquire(blocking=False):
             try:
                 if self.process.poll() is None:
                     self.stopped = True
                     stop_group(self.process)
             finally:
+                self.console.live.close()
                 self.stopping.release()

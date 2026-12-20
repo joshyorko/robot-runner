@@ -19,9 +19,27 @@ Open the private file link printed in the terminal if the browser doesn't open
 automatically. Keep that terminal open. Closing a tab leaves the run active.
 Press Ctrl+C in the terminal to shut down Runner and stop the active run.
 
+## Appearance and navigation
+
+Use the sun or moon in the header for a quick switch. Press **J** and
+choose **System**, **Light** or **Dark** to set the saved preference.
+
+The task launcher groups available choices. Select a level with the pointer
+or arrow keys, or use the task selector. **Review task** opens the same
+confirmation as the library row. Recent runs, stage durations, worker
+counts and file sizes link to their own evidence. Collapse the chart to
+leave the list in focus. In the console, select a mark or **Next error**
+to pause scrolling at a specific line.
+
+RCC provisions the pinned Three.js modules and license in Holotree.
+The initial environment build needs access to the npm registry. Runner
+uses local assets afterward. Browsers without worker WebGL use the same
+controls with a flat chart. Motion follows the system reduced-motion
+preference. See [motion and interaction design](docs/motion-design.md).
+
 ## Add a robot
 
-Your library starts empty. Select **+ Add robot**. Adding reads task names. Choose **Run** separately to
+Your library starts empty. Select **+ Add robot**. Adding inspects the manifest and local files without executing the project. Choose **Run** separately to
 execute a task.
 
 - **Local folder** accepts a path such as `~/robots` or `~/robots/invoices`.
@@ -92,6 +110,23 @@ and downloads contain original, unmasked data. Review them before sharing.
   common credential formats, but arbitrary task output can contain sensitive
   data. Stopping a process cannot undo external actions.
 
+## Live Robocorp events
+
+Before launch Runner offers the child an ephemeral listener on IPv4 loopback.
+It preserves an existing `ROBOCORP_TASKS_LOG_LISTENER_PORT` and leaves the
+parent environment alone. Tasks that support the upstream stream show
+**Robocorp events** during execution. Console output and saved reports still
+work if a task never connects.
+
+The panel retains 512 events. Each connection has its own Robocorp decoder.
+Runner shows lifecycle, method names, severity and progress, omitting raw
+messages, arguments, local variables, payloads and console echoes. Explicit
+worker tags and identifiers on the same event can identify a worker or
+attempt. Other events stay at run scope. Item, queue, owner, launch and
+attempt references use per-run aliases. No queue connection is made.
+An identifier is a label supplied by the task, not proof of identity.
+The upstream socket has no authentication. Use Runner on a trusted machine.
+
 ## Review recent runs
 
 Open **Activity** to search by robot or task and filter by status. Select a
@@ -105,38 +140,42 @@ unsafe filenames and private queue data. Output must be inside the project.
 Scans stop at 50,000 entries per root. Copies leave 256 MiB free in temporary
 storage. Check the warning on a run for skipped files or incomplete scans.
 
-## Optional Fetch Repos support
+## Task and workflow discovery
 
-Add a current [Fetch Repos Bot](https://github.com/joshyorko/fetch-repos-bot)
-checkout. Select **Archive repositories** and enter a GitHub account.
-Set the worker limit and optionally select **Also pack a JATT capsule**.
-Select **View pipeline** to preview the steps, or **Run pipeline** to start.
+Runner uses the project's existing `robot.yaml`. Every task and developer
+task can run independently through RCC. A packaging task such as **JATT**
+works the same way as any other task. Select it to run that task once.
+Runner never starts another task to prepare or finish it.
 
-With JATT selected, the robot's JATT task runs the archive pipeline once and
-packs the reconciled result under the same run ID. Runner displays the capsule
-path after packaging succeeds. Check the repository counts for any failures.
-With the checkbox clear, Runner only runs the archive pipeline.
+The library looks for Robocorp and Robot Framework entry points, work-item
+imports, dependencies, and local work-item environment files. **Possible
+tasks** lists calls found in a launcher. It cannot determine which branches
+will run. Matching input and output settings suggest potential handoffs.
+Neither task names nor their order in the manifest establish a workflow.
+Dynamic imports, custom adapters and indirect scripts may yield no hints.
+No new project file, SDK or instrumentation is required.
 
-**Overview** shows elapsed time from the stage changes Runner observes.
-Select a stage for its reports or console. Choose a launch
-from the report selector. **Consumer** groups worker logs. **JATT** uses
-the pipeline log. Use the back arrow to return to the diagram.
-
-**Workers** shows live cards with the current or last repository, totals and
-recent results. Use **Failures only** to isolate workers with errors. Select
-a worker to inspect its reports and console. Switch from **Highlights**
-to **Full log** to include setup and diagnostic output.
-
-After a run, **Overview** shows the run folder and any combined ZIP and capsule
-that Runner found. **Artifacts** also includes the run's `final/`, `artifacts/`,
-`logs/`, pipeline and stage logs, manifest and dashboard when available. The queue
-database and work item attachments stay private. A partial ZIP can contain only the successful repositories.
-Check the counts before using it. For individual tasks or guided recovery,
-run `rcc run -t AssistantOrg` in the Fetch Repos checkout.
+- Choose a task to review optional inputs. Leaving a field blank preserves
+  the inherited environment. To reuse a run, explicitly supply the project's
+  run identifier if it supports one. Selecting a work-item environment passes
+  that existing file to RCC with `-e`. Review the file and its target before
+  starting. It may connect to a live service.
+- **Run workflow** appears for recognized local Bash launchers that call
+  several declared tasks. It requires a separate confirmation and runs that
+  script once. The project owns scheduling, parallelism and recovery.
+- **Overview** and **Workers** use observed stage markers, worker messages
+  and available reports. Progress and queue counts appear only when emitted.
+  Missing telemetry stays unavailable. Runner does not open a queue database,
+  fetch work items, or ask an adapter to perform recovery.
+- For recognized run folders, **Artifacts** includes new reports, logs and
+  deliverables from `logs/`, `artifacts/` and `final/`. **Stop run** stops
+  the process group without launching a follow-up task.
 
 ## Develop
 
 Run `rcc run --dev -t UnitTests`. The web client needs no build step.
+Set `RUNNER_LIVE_RCC=1` to include the real concurrent Tasks fixture.
+It uses synthetic SDK claim objects without opening a queue.
 
 Extracted from [Fetch Repos Bot at 84ddd0e](https://github.com/joshyorko/fetch-repos-bot/tree/84ddd0ee550c4197010b5d01fe2afc3dcb900e78/runner).
 Licensed under Apache 2.0.

@@ -1,14 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Robot Runner</title>
 <link rel="stylesheet" href="/runner.css">
 <header>
   <div class="topbar">
-    <button id="back" class="jump">Activity</button>
+    <div class="bar workspace-tools">
+      <button id="back" class="jump">Activity</button>
+      <button id="appearance" aria-label="Switch theme">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g><path class="moon" d="M20 14A8.5 8.5 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z"/></svg>
+      </button>
+    </div>
     <button id="menu" aria-haspopup="dialog" aria-controls="jump" aria-keyshortcuts="j" aria-label="Jump to a page (J)">
-      <svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="12" fill="#aea6ff"/><path d="M18 8v4M9 15q0-3 3-3h12q3 0 3 3v9q0 3-3 3H12q-3 0-3-3Z" stroke="#211f3f" stroke-width="2.5" fill="none"/><path d="M15 17v5m6-5v5" stroke="#211f3f" stroke-width="3" stroke-linecap="round"/></svg>
+      <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <circle cx="18" cy="18" r="14" stroke="currentColor" stroke-width="2.5" stroke-dasharray="18 4"/>
+        <ellipse cx="18" cy="18" rx="7" ry="13" stroke="currentColor" stroke-width="2" transform="rotate(42 18 18)"/>
+        <circle cx="18" cy="18" r="4" fill="currentColor"/>
+      </svg>
       <strong>Runner</strong><svg viewBox="0 0 16 16" width="16" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" fill="none" stroke-width="1.6"/></svg>
     </button>
     <div class="bar" id="running" hidden><button class="jump" id="running-name"></button><button class="stop">Stop run</button></div>
@@ -20,6 +29,11 @@
   <button id="dismiss" aria-label="Close menu">Esc</button></div>
   <nav id="destinations" aria-label="Workspace"></nav>
   <small id="no-pages" hidden>No matching pages</small>
+  <div class="bar" id="theme-prefs"><span>Appearance</span>
+    <div class="choices" role="group" aria-label="Theme">
+      <button value="system">System</button><button value="light">Light</button><button value="dark">Dark</button>
+    </div>
+  </div>
   <footer>↑ ↓ to select · Enter to open <kbd>J</kbd> Jump menu</footer>
 </dialog>
 <main>
@@ -67,6 +81,7 @@
     <h2 id="question"></h2>
     <p id="reason"></p>
     <code id="target"></code>
+    <div id="parameters"></div>
     <div class="bar"><button value="cancel" autofocus>Cancel</button><button class="primary" id="proceed" value="yes"></button></div>
   </form>
 </dialog>
@@ -88,6 +103,7 @@
   <div id="run-header">
     <div class="bar"><h1 id="job"></h1><span id="state" role="status"></span></div>
     <small id="progress"></small>
+    <div id="queue-stats"></div>
     <nav id="sections" aria-label="Run">
       <button data-page="monitor">Overview</button>
       <button data-page="worker-heading">Workers</button>
@@ -97,15 +113,23 @@
     </nav>
   </div>
   <p id="capture-warning"></p>
+  <details id="live-log" open hidden>
+    <summary>Robocorp events <span id="event-count"></span></summary>
+    <div class="bar">
+      <select id="event-scope" aria-label="Event scope"></select>
+      <small id="event-note"></small>
+    </div>
+    <div id="live-events" tabindex="0" role="region" aria-label="Robocorp events"></div>
+  </details>
   <div id="details">
     <section hidden id="pool" aria-label="Pipeline">
       <div id="overview">
-      <ol class="flow" id="steps" aria-label="Pipeline stages"></ol>
+      <div id="stages"></div>
       <dl id="metrics">
-        <div><dt>Repositories</dt><dd id="planned"></dd></div>
-        <div><dt>Archived</dt><dd id="archived"></dd></div>
-        <div><dt>Failed</dt><dd id="failures"></dd></div>
-        <div><dt>In progress</dt><dd id="cloning"></dd></div>
+        <div><dt>Items</dt><dd id="planned"></dd></div>
+        <div><dt>Completed</dt><dd id="completed"></dd></div>
+        <div><dt>Failed</dt><dd id="failures"></dd><button class="jump" id="failed-workers" hidden>View failures →</button></div>
+        <div><dt>In progress</dt><dd id="working"></dd></div>
         <div><dt>Remaining</dt><dd id="remaining"></dd></div>
       </dl>
       </div>
@@ -114,9 +138,9 @@
         <span id="busy" class="badge"></span><span id="processed"></span>
         <button id="issues" hidden aria-pressed="false">Failures only</button>
       </div>
-      <progress id="bar" aria-label="Repositories processed"></progress>
+      <progress id="bar" aria-label="Items processed"></progress>
       <div id="workers"></div>
-      <div id="waiting" hidden>Workers appear when the producer queues repositories.</div></div>
+      <div id="waiting" hidden>Workers appear when the workflow reports progress.</div></div>
       <div id="recent">
         <div class="bar"><h2>Recent activity</h2><button class="jump" id="show-console">Open console →</button></div>
         <div id="events"></div>
@@ -155,6 +179,7 @@
         <button id="save" title="Download visible lines">Save visible</button>
         <button id="expand" aria-pressed="false">Expand</button>
       </div>
+      <div id="log-map" hidden><button id="next-issue" class="jump">Next error</button><div id="log-buckets"></div></div>
       <div id="lines" tabindex="0" role="region" aria-label="Run output"></div>
       <div class="foot"><span id="connection"></span><span id="counter"></span></div>
     </div>
@@ -165,15 +190,16 @@
 <p id="notice" role="status"></p>
 <p id="skipped"></p>
 <div id="empty" hidden>
-  <svg viewBox="0 0 200 84" width="200" height="84" fill="none" aria-hidden="true">
-    <path d="M26 42h148M100 42C60 42 80 12 50 12H26m74 30c-40 0-20 30-50 30H26m74-30c40 0 20-30 50-30h24m-74 30c40 0 20 30 50 30h24" stroke="#3677ac" stroke-width="1.5"/>
-    <g fill="#5fcfff"><circle cx="26" cy="12" r="3"/><circle cx="26" cy="42" r="3"/><circle cx="26" cy="72" r="3"/><circle cx="174" cy="12" r="3"/><circle cx="174" cy="42" r="3"/><circle cx="174" cy="72" r="3"/></g>
-    <rect x="73" y="15" width="54" height="54" rx="14" fill="#102d48" stroke="#46b6ff"/>
-    <path d="m95 32 15 10-15 10z" fill="#82e5ff"/>
-  </svg>
   <h2>Add your first robot</h2>
-  <div>A robot is a project with a <code>robot.yaml</code> file. Add one to see its tasks.</div>
-  <div class="bar"><button value="local">Local folder</button><button value="github">GitHub</button><button value="bundle">RCC bundle</button></div>
+  <div>Choose a project with a <code>robot.yaml</code> file to see its tasks.</div>
+  <div class="sources">
+    <button value="local"><span class="source-icon folder"><i></i><i></i><i></i></span>
+      <strong>Local folder</strong><small>Run a project in place</small></button>
+    <button value="github"><span class="source-icon branch"><i></i><i></i><i></i></span>
+      <strong>GitHub</strong><small>Download a repository</small></button>
+    <button value="bundle"><span class="source-icon box"><i></i><i></i><i></i></span>
+      <strong>RCC bundle</strong><small>Unpack a local bundle</small></button>
+  </div>
 </div>
 <div id="columns" class="columns" hidden><span>Robot</span><span>Tasks</span><span>Source</span><span>Run</span></div>
 <div id="robots"></div>
@@ -185,7 +211,7 @@
     <div class="columns">
       <button class="open-robot" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-        <strong></strong>
+        <span><strong></strong><small class="profile"></small></span>
       </button>
       <span class="task-count"></span><span class="origin"></span>
       <button class="launch"></button>
@@ -200,20 +226,31 @@
 <template id="worker">
   <button type="button" class="worker" title="Open this worker's log">
     <span class="bar"><strong></strong><span class="badge"></span></span>
-    <span class="repo"></span>
+    <span class="work-item"></span>
     <span class="history" aria-hidden="true"></span>
     <span class="bar stats"><span class="finished"></span><span class="errors"></span><span class="logs">Logs →</span></span>
   </button>
 </template>
-<template id="archive">
-  <form class="pipeline">
-    <label class="account">GitHub account<input name="org" title="Enter a GitHub username or organization, without the URL" placeholder="User or organization" required maxlength="39" pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,38}"></label>
-    <label><input type="checkbox" name="jatt"> Also pack a JATT capsule</label>
-    <div class="bar">
-      <label>Workers <input name="workers" type="number" min="1" max="16" value="4" required></label>
-      <button class="run">Run pipeline</button>
+<section id="navigator" aria-labelledby="map-title" hidden>
+  <div class="map-head bar">
+    <h2 id="map-title"></h2><span id="map-summary"></span>
+    <button id="map-switch" hidden></button>
+    <button id="map-action" class="jump" hidden></button>
+    <button id="map-toggle" aria-expanded="true" aria-controls="chart-area">Collapse</button>
+  </div>
+  <div id="chart-area">
+    <div id="map-scroll"><div id="plot">
+      <div id="bars"></div>
+    </div></div>
+    <div id="map-detail">
+      <small id="map-kind"></small>
+      <strong id="map-name"></strong>
+      <span id="map-info"></span>
+      <select id="task-select" aria-label="Selected task" hidden></select>
+      <button class="primary" id="map-open"></button>
     </div>
-  </form>
-</template>
+  </div>
+</section>
+<script src="/overview.js"></script>
 <script src="/runner.js"></script>
 </html>

@@ -33,137 +33,257 @@ function element(tag, text, style) {
   return node;
 }
 
+const root = document.documentElement;
+const darkMode = matchMedia('(prefers-color-scheme: dark)');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function paintTheme(theme) {
+  const mode = theme === 'system' ? darkMode.matches ? 'dark' : 'light' : theme;
+  root.dataset.theme = theme;
+  root.dataset.mode = mode;
+  const label = mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+  $('appearance').title = label;
+  $('appearance').setAttribute('aria-label',label);
+  for (const button of $('theme-prefs').querySelectorAll('button'))
+    button.setAttribute('aria-pressed',String(button.value === theme));
+  refreshOverview();
+}
+
+let savingTheme = false;
+async function chooseTheme(theme) {
+  paintTheme(theme);
+  if (savingTheme) return;
+  savingTheme = true;
+  try {
+    do {
+      theme = root.dataset.theme;
+      await request('appearance',{theme});
+    } while (theme !== root.dataset.theme);
+  } catch (e) { error(e); }
+  finally { savingTheme = false; }
+}
+$('appearance').onclick = () => chooseTheme(root.dataset.mode === 'dark' ? 'light' : 'dark');
+for (const button of $('theme-prefs').querySelectorAll('button')) button.onclick = () => chooseTheme(button.value);
+darkMode.onchange = () => paintTheme(root.dataset.theme);
+reducedMotion.onchange = () => refreshOverview();
+
 function filterRobots() {
   const query = $('search').value.trim().toLowerCase();
   let count = 0;
-  for (const card of $('robots').children) {
-    card.hidden = !card.dataset.search.includes(query);
-    if (!card.hidden) count++;
-    if (query && !card.hidden && !card.classList.contains('guided')) {
-      const dev = card.querySelector('.devTasks').textContent.toLowerCase().includes(query);
-      if (dev || card.querySelector('.tasks')?.textContent.toLowerCase().includes(query)) {
-        reveal(card, true);
-        if (dev) card.querySelector('details').open = true;
-      }
+  const matches = [];
+  for (const [card, state] of libraryCards) {
+    if (state.query !== query) {
+      state.query = query;
+      state.match = librarySearchMatch(state, query);
+    }
+    const hidden = !state.match;
+    if (card.hidden !== hidden) card.hidden = hidden;
+    if (hidden) continue;
+    count++;
+    if (state.match === 'task' || state.match === 'developer') matches.push([card,state]);
+  }
+  // Broad queries should not construct every task and button in the library.
+  if (count <= 8) {
+    for (const [card,state] of matches) {
+      reveal(card, true);
+      if (state.match === 'developer') openLibraryDeveloper(state);
     }
   }
-  $('total').textContent = count;
-  $('columns').hidden = !count;
-  $('no-match').hidden = !query || !!count;
+  refreshOverview();
+  const total = $('total');
+  const columns = $('columns');
+  const noMatch = $('no-match');
+  if (total.textContent !== String(count)) total.textContent = count;
+  if (columns.hidden !== !count) columns.hidden = !count;
+  const hideNoMatch = !query || count > 0;
+  if (noMatch.hidden !== hideNoMatch) noMatch.hidden = hideNoMatch;
+}
+
+const libraryCards = new Map();
+
+function librarySearchMatch(state, query) {
+  if (!state.search.includes(query)) return '';
+  if (!query) return 'card';
+  if (libraryRowSearch(state.devTasks).includes(query)) return 'developer';
+  if (libraryRowSearch(state.tasks).includes(query)) return 'task';
+  return 'card';
+}
+
+function libraryRowSearch(list) {
+  // Match the concatenated text of the task list, including action labels.
+  return list.search ??= libraryRows(list)
+    .map(({choice, subtitle, label}) => choice.task + subtitle + label).join('').toLowerCase();
+}
+
+function libraryChoiceDetail({usage, steps}) {
+  if (steps) return 'Possible tasks · ' + steps.map(step => step.task).join(' · ');
+  const reads = usage.includes('Reads');
+  const writes = usage.includes('Writes');
+  if (reads && writes) return 'Reads and writes work items';
+  if (reads) return 'Reads work items';
+  if (writes) return 'Writes work items';
+  return usage[0];
+}
+
+function libraryRows(list) {
+  return list.rows ??= list.choices.map(choice => ({
+    choice,
+    subtitle: [choice.kind, libraryChoiceDetail(choice)].filter(Boolean).join(' · '),
+    label: choice.group === 'workflows' ? 'Run workflow' : 'Run',
+  }));
+}
+
+function renderLibraryRows(list, item) {
+  if (list.rendered || !list.choices.length) return;
+  const fragment = document.createDocumentFragment();
+  for (const {choice, subtitle, label} of libraryRows(list)) {
+    const row = element('div', '', 'task');
+    const name = element('div');
+    name.append(element('strong', choice.task), element('small', subtitle));
+    const button = element('button', label, 'run');
+    button.setAttribute('aria-label', label + ' ' + choice.task + ' in ' + item.name);
+    button.onclick = () => start(item, choice);
+    syncLibraryRunButton(button);
+    row.append(name, button);
+    fragment.append(row);
+  }
+  list.node.append(fragment);
+  list.rendered = true;
+}
+
+function openLibraryDeveloper(state) {
+  if (!state.developer.open) state.developer.open = true;
+  renderLibraryRows(state.devTasks, state.item);
 }
 
 function reveal(card, open) {
-  card.querySelector('.settings').hidden = !open;
-  card.querySelector('.open-robot').setAttribute('aria-expanded', String(open));
+  const state = libraryCards.get(card);
+  if (open) {
+    renderLibraryRows(state.tasks, state.item);
+    if (state.developer.open) renderLibraryRows(state.devTasks, state.item);
+  }
+  if (state.settings.hidden !== !open) state.settings.hidden = !open;
+  const expanded = String(open);
+  if (state.toggle.getAttribute('aria-expanded') !== expanded) state.toggle.setAttribute('aria-expanded', expanded);
 }
 
 function library(data) {
   $('destination').defaultValue = data.destination || '~/robots';
   $('error').textContent = '';
-  $('skipped').textContent = data.skipped.length ? 'Could not read tasks in ' + data.skipped.join(', ') :
-    '';
+  $('skipped').textContent = data.skipped.length ? 'Could not read tasks in ' + data.skipped.join(', ') : '';
   $('empty').hidden = data.robots.length > 0;
+  refreshOverview();
   $('library-tools').hidden = page !== 'library' || !data.robots.length;
-  $('robots').replaceChildren();
+  libraryCards.clear();
+  const fragment = document.createDocumentFragment();
+  const template = $('robot').content.firstElementChild;
   for (const item of data.robots) {
-    const card = $('robot').content.firstElementChild.cloneNode(true);
+    const card = template.cloneNode(true);
     const count = item.tasks.length + item.devTasks.length;
-    card.querySelector('.task-count').textContent = item.guided ? 'Pipeline' : count;
+    const workflows = [];
+    const tasks = [];
+    const devTasks = [];
+    const kinds = new Set();
+    const choiceSearch = [];
+    let hasSteps = false;
+    for (const choice of item.choices) {
+      if (choice.group === 'workflows') workflows.push(choice);
+      else if (choice.group === 'devTasks') devTasks.push(choice);
+      else tasks.push(choice);
+      if (choice.group === 'tasks') kinds.add(choice.kind);
+      if (choice.steps) hasSteps = true;
+      choiceSearch.push(choice.task, choice.kind, ...choice.usage);
+    }
+    const summary = [item.workitems, hasSteps ? 'Workflow' : ''].filter(Boolean);
+    if (!summary.length && kinds.size === 1) summary.push(...kinds);
+    const settings = card.querySelector('.settings');
     const toggle = card.querySelector('.open-robot');
+    const launch = card.querySelector('.launch');
+    const developer = card.querySelector('details');
+    const origin = card.querySelector('.origin');
+    origin.textContent = {local:'Local folder', github:'GitHub', bundle:'RCC bundle'}[item.kind]
+      + (item.ref ? ' · ' + item.ref : '');
+    origin.title = origin.textContent;
+    const singleTask = item.choices.length === 1 && item.choices[0].group === 'tasks' ? item.choices[0] : null;
+    const state = {
+      item,
+      settings,
+      toggle,
+      developer,
+      search: [item.name, item.path, origin.textContent, ...summary].concat(choiceSearch).join(' ').toLowerCase(),
+      tasks: {node: card.querySelector('.tasks'), choices: workflows.concat(tasks)},
+      devTasks: {node: card.querySelector('.devTasks'), choices: devTasks},
+    };
+    libraryCards.set(card, state);
     toggle.querySelector('strong').textContent = item.name;
     toggle.title = item.path;
     toggle.setAttribute('aria-label', item.name);
-    toggle.onclick = () => reveal(card, card.querySelector('.settings').hidden);
-    const launch = card.querySelector('.launch');
-    launch.textContent = item.guided ? 'Archive repositories' : 'Choose task (' + count + ')';
-    launch.setAttribute('aria-label', launch.textContent + ' in ' + item.name);
-    launch.onclick = () => {
-      reveal(card, true);
-      if (!item.guided && !item.tasks.length) card.querySelector('details').open = true;
-      const target = card.querySelector('input[name=org], .tasks .run, summary');
-      target.focus();
-    };
+    toggle.onclick = () => reveal(card, settings.hidden);
+    card.querySelector('.task-count').textContent = count;
+    card.querySelector('.profile').textContent = summary.join(' · ');
+    if (singleTask) {
+      launch.textContent = 'Run ' + singleTask.task;
+      launch.setAttribute('aria-label', 'Run ' + singleTask.task + ' in ' + item.name);
+      launch.classList.add('run');
+      launch.onclick = () => start(item, singleTask);
+      if (!libraryChoiceDetail(singleTask)) state.tasks.choices = [];
+    } else {
+      launch.textContent = 'Choose task';
+      launch.setAttribute('aria-label', 'Choose task in ' + item.name);
+      launch.onclick = () => {
+        reveal(card, true);
+        if (!item.tasks.length && !workflows.length) openLibraryDeveloper(state);
+        card.querySelector('.run, summary').focus();
+      };
+    }
     const location = card.querySelector('.location');
     location.textContent = item.path;
     location.title = item.path;
     card.dataset.path = item.path;
-    card.querySelector('.origin').textContent = {local:'Local folder', github:'GitHub', bundle:'RCC bundle'}[item.kind]
-      + (item.ref ? ' · ' + item.ref : '');
-    card.querySelector('.origin').title = card.querySelector('.origin').textContent;
-    card.dataset.search = [item.name, item.path, card.querySelector('.origin').textContent,
-      ...(item.guided ? ['Archive repositories', 'pipeline', 'JATT'] : [...item.tasks, ...item.devTasks])].join(' ').toLowerCase();
     const remove = card.querySelector('.remove');
     remove.setAttribute('aria-label', 'Remove ' + item.name + ' from library');
     remove.onclick = async () => {
+      $('parameters').replaceChildren();
       if (await confirmAction('Remove ' + item.name + '?', item.path, 'Only the library entry will be removed. Your files stay on disk.', 'Remove'))
         updateLibrary('library/remove?path=' + encodeURIComponent(item.path), 'Removed ' + item.name + ' from library.');
     };
-    card.querySelector('details').hidden = !item.devTasks.length;
-    card.querySelector('summary').textContent = 'Developer · ' + item.devTasks.length;
-    if (item.guided) {
-      const form = $('archive').content.firstElementChild.cloneNode(true);
-      const preview = element('button','View pipeline','jump');
-      const diagram = element('ol','','flow');
-      diagram.hidden = true;
-      preview.setAttribute('aria-expanded','false');
-      const paint = () => flow(diagram, {jatt:form.elements.jatt.checked});
-      preview.onclick = () => {
-        diagram.hidden = !diagram.hidden;
-        preview.setAttribute('aria-expanded', String(!diagram.hidden));
-        preview.textContent = diagram.hidden ? 'View pipeline' : 'Hide pipeline';
-        if (!diagram.hidden) paint();
-      };
-      form.elements.jatt.onchange = paint;
-      card.querySelector('.location').before(preview);
-      card.querySelector('.tasks').before(diagram);
-      card.querySelector('details').hidden = true;
-      card.classList.add('guided');
-      form.elements.jatt.parentElement.hidden = !item.tasks.includes('JATT');
-      form.onsubmit = e => {
-        e.preventDefault();
-        const {org, workers, jatt} = form.elements;
-        start(item, 'pipeline', '', org.value.trim(), Number(workers.value), jatt.checked);
-      };
-      card.querySelector('.tasks').replaceWith(form);
-      $('robots').append(card);
-      continue;
+    developer.hidden = !item.devTasks.length;
+    developer.querySelector('summary').textContent = 'Developer · ' + item.devTasks.length;
+    developer.ontoggle = () => {
+      if (developer.open) renderLibraryRows(state.devTasks, item);
+    };
+    if (item.handoffs.length) {
+      const paths = element('details', '', 'handoffs');
+      paths.append(element('summary', 'Matching work-item inputs and outputs'));
+      for (const [from, to] of item.handoffs) paths.append(element('div', from + ' → ' + to));
+      location.parentElement.before(paths);
     }
-    for (const group of ['tasks', 'devTasks']) {
-      for (const task of item[group]) {
-        const row = element('div', task, 'task');
-        const button = element('button', 'Run', 'run');
-        button.setAttribute('aria-label', 'Run ' + task + ' in ' + item.name);
-        button.onclick = () => start(item, group, task);
-        if (count === 1 && group === 'tasks') {
-          launch.textContent = 'Run ' + task;
-          launch.setAttribute('aria-label', button.getAttribute('aria-label'));
-          launch.classList.add('run');
-          launch.onclick = button.onclick;
-          continue;
-        }
-        row.append(button);
-        card.querySelector('.' + group).append(row);
-      }
-    }
-    $('robots').append(card);
+    fragment.append(card);
   }
+  $('robots').replaceChildren(fragment);
   filterRobots();
   setBusy(active);
 }
 
+function syncLibraryRunButton(button) {
+  const disabled = Boolean(active);
+  if (button.disabled !== disabled) button.disabled = disabled;
+  if (disabled) {
+    const title = 'Another run is in progress';
+    if (button.title !== title) button.title = title;
+  } else if (button.hasAttribute('title')) {
+    button.removeAttribute('title');
+  }
+}
+
 function setBusy(value) {
   active = value;
-  for (const button of document.querySelectorAll('.run')) {
-    button.disabled = active;
-    if (active) button.title = 'Another run is in progress';
-    else button.removeAttribute('title');
-  }
+  for (const button of document.querySelectorAll('.run')) syncLibraryRunButton(button);
 }
 
 function outcome(s) {
   if (s.active) return 'Running';
   if (s.stopped) return 'Stopped';
-  if (s.failed || s.archive_error || s.jatt_error || s.code || (s.verdict && s.verdict !== 'success')) return 'Failed';
+  if (s.code || s.counts?.failed || s.counts?.rejected || (s.verdict && !['success','passed','completed'].includes(s.verdict.toLowerCase()))) return 'Failed';
   return 'Completed';
 }
 
@@ -172,6 +292,7 @@ let loadingRun = 0, previewRequest = 0;
 
 function liveStatus(s) {
   latest = s;
+  if (browsing()) refreshOverview();
   if (active !== !!s.active) setBusy(!!s.active);
   $('running').hidden = !active;
   $('add').hidden = page !== 'library' || active;
@@ -192,16 +313,21 @@ function showState(s) {
   const failed = outcome(s) === 'Failed';
   $('state').className = s.active ? '' : s.stopped || failed ? 'bad' : 'good';
   $('state').textContent = s.collecting ? 'Collecting files' : s.active && s.stopped ? 'Stopping…' :
-    s.jatt_error ? 'JATT failed' : s.archive_error ? 'ZIP creation failed' : outcome(s);
+    outcome(s);
   $('monitor').classList.toggle('ended', !s.active);
   $('monitor').classList.toggle('preparing', s.active && !s.stage);
   $('view').hidden = !s.stage;
   if (s.stage) workerView(s);
+  updateTabs();
   const when = new Date(s.started * 1000).toLocaleString(undefined,
     {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
-  const progress = s.stage === 'jatt' ? 'Packing JATT capsule…' : s.stage && s.total ?
-    $('archived').textContent + ' of ' + s.total + ' archived' : s.code != null ? 'Exit ' + s.code : '';
-  $('progress').textContent = [when, s.finished && elapsed(s.finished - s.started), progress].filter(Boolean).join(' · ');
+  const progress = s.stage && s.total ? s.done + ' of ' + s.total + ' processed' :
+    s.code != null ? 'Exit ' + s.code : '';
+  const tracker = s.progress && 'Progress ' + s.progress.join(' / ');
+  $('progress').textContent = [when, s.finished && elapsed(s.finished - s.started), progress,tracker].filter(Boolean).join(' · ');
+  $('queue-stats').replaceChildren(...(s.queues || []).map((row,i) =>
+    element('small','Queue ' + (i+1) + ' · ' + row.total + ' total · ' + row.pending + ' pending · ' +
+      row.in_progress + ' active · ' + row.done + ' done · ' + row.failed + ' failed')));
   $('file-count').textContent = s.artifacts || '';
   $('capture-warning').textContent = s.warnings.join(' ');
   if (s.revision !== revision) loadFiles(s);
@@ -215,9 +341,7 @@ function renderOutputs(s, failed) {
     if (s.stopped || failed) {
       const worker = s.workers?.find(w => w.failed);
       const why = s.stopped ? 'Run stopped. Any files already written remain on disk.' :
-        s.jatt_error ? 'The archive run finished, but packaging failed.' :
-        s.archive_error ? 'Runner could not create the combined ZIP.' :
-        worker ? 'Download failed on ' + worker.worker + '.' :
+        worker ? 'One or more items failed on ' + worker.worker + '.' :
         s.stage ? 'The pipeline reported a problem.' : 'Task exited with code ' + s.code + '.';
       const message = element('p',why, s.stopped ? '' : 'issue');
       if (!s.stopped && s.stage) {
@@ -233,7 +357,12 @@ function renderOutputs(s, failed) {
 }
 
 function appendPaths(outputs, s) {
-  for (const [label,path] of [['Output folder',s.output],['Archive ZIP',s.zip],['JATT capsule',s.capsule],['Run folder',s.path]]) {
+  const paths = [['Output folder',s.output],['Run folder',s.path]];
+  if (s.path) {
+    for (const f of files.filter(f => f.name.startsWith('final/') && /\.(zip|zst|gz)$/i.test(f.name)))
+      paths.push([f.name.split('/').at(-1),s.path + '/' + f.name]);
+  }
+  for (const [label,path] of paths) {
     if (!path) continue;
     const row = element('div','','bar');
     const copy = element('button','Copy path');
@@ -256,67 +385,19 @@ function appendPaths(outputs, s) {
   }
 }
 
-function flow(node, s) {
-  const stages = [['producer','Producer','Find repos'], ['consumers','Consumer','Download'], ['reporter','Reporter','Verify']];
-  if (s.jatt) stages.push(['jatt','JATT','Package']);
-  // Keep focused stage buttons mounted while the workers stream output.
-  const signature = [s.stage,s.active,s.jatt,s.verdict,s.stopped,s.capsule,s.archive_error,
-    s.jatt_error,s.counts?.failed,s.counts?.rejected,!!s.workers?.length,JSON.stringify(s.stage_results)].join('|');
-  const timing = () => {
-    for (const label of node.querySelectorAll('time')) {
-      const seconds = s.durations?.[label.dataset.stage];
-      label.textContent = seconds == null || s.stage_results?.[label.dataset.stage] === 'skipped' ?
-        '' : seconds < 1 ? '<1s' : elapsed(seconds);
-    }
-  };
-  if (node.dataset.signature === signature) return timing();
-  node.dataset.signature = signature;
-  const focused = node.contains(document.activeElement) ? document.activeElement.value : '';
-  const current = stages.findIndex(([key]) => key === s.stage);
-  const complete = ['success','completed_with_failures'].includes(s.verdict);
-  const input = element('li', 'Inputs', 'end');
-  const output = element('li', 'Outputs', 'end');
-  const cards = stages.map(([key,label,action],i) => {
-    const done = i < current || (!s.active && (complete || (key === 'producer' && s.workers?.length)) &&
-      (key !== 'jatt' || s.capsule));
-    const skipped = s.stage_results?.[key] === 'skipped';
-    const failed = s.stage_results?.[key] === 'failed' || (key === 'consumers' && s.counts?.failed > 0) ||
-      (key === 'producer' && s.counts?.rejected > 0) ||
-      (key === 'jatt' && s.jatt_error) || (key === 'reporter' && s.archive_error);
-    const state = skipped ? '' : failed ? 'broken' : done ? 'passed' : i === current && s.active ? 'current' : '';
-    const step = element('li','', 'step ' + state);
-    const caption = skipped ? 'Skipped' : failed ? 'Failed' : done ? 'Done' : s.stopped ? 'Stopped' :
-      state === 'current' ? 'Running' : !s.stage ? 'Ready' : s.active ? 'Queued' : 'Incomplete';
-    step.append(element('strong',label), element('small',action), element('span',caption));
-    if (s.stage) {
-      const duration = element('time','');
-      duration.dataset.stage = key;
-      step.querySelector('small').append(duration);
-      const button = element('button','','stage-log');
-      button.value = key === 'jatt' ? 'pipeline' : key;
-      button.title = 'Open ' + label + ' logs';
-      button.setAttribute('aria-label',label + ' · ' + caption + ' · View logs');
-      button.onclick = () => openLogs(button.value);
-      step.append(button);
-    }
-    return step;
-  });
-  node.replaceChildren(input,...cards,output);
-  timing();
-  if (focused) node.querySelector('button[value="' + focused + '"]')?.focus({preventScroll:true});
-}
-
 function workerView(s) {
-  flow($('steps'),s);
-  const working = s.active && !s.stopped && !['reporter','jatt'].includes(s.stage);
-  const busy = working ? s.workers.filter(w => w.repo).length : 0;
+  $('failed-workers').hidden = !s.workers.some(w => w.failed);
+  const working = s.active && !s.stopped && (s.stage === 'starting' ||
+    s.steps.some(step => step.parallel && step.task === s.stage));
+  const busy = working ? s.workers.filter(w => w.item).length : 0;
   const failed = s.counts?.failed ?? s.workers.reduce((sum,w) => sum+w.failed,0);
-  const known = !!s.total || !!s.counts;
+  const known = !!s.total || s.counts?.accepted != null;
+  $('metrics').hidden = !known && !s.workers.length;
   $('planned').textContent = known ? s.total : '—';
-  $('archived').textContent = s.counts?.succeeded ?? Math.max(0,s.done-failed);
+  $('completed').textContent = s.counts?.succeeded ?? Math.max(0,s.done-failed);
   $('failures').textContent = failed;
   $('failures').classList.toggle('bad', !!failed);
-  $('cloning').textContent = busy;
+  $('working').textContent = busy;
   $('remaining').textContent = known ? Math.max(0,s.total-s.done-busy) : '—';
   $('pool-count').textContent = s.workers.length;
   const issues = s.workers.filter(w => w.failed).length;
@@ -325,17 +406,17 @@ function workerView(s) {
     + (issues ? ' · ' + issues + ' with failures' : '');
   $('busy').classList.toggle('live', working && busy > 0);
   $('processed').textContent = s.total ? s.done + ' / ' + s.total + ' processed' :
-    s.active ? 'Planning repositories' : s.done + ' processed';
+    s.active ? 'Waiting for progress' : s.done + ' processed';
   if (s.total || !s.active) {
     $('bar').max = s.total || 1;
     $('bar').value = s.done;
   } else $('bar').removeAttribute('value');
-  $('waiting').textContent = s.active ? 'Workers appear when the producer queues repositories.' : 'No workers launched.';
+  $('waiting').textContent = s.active ? 'Workers appear when the workflow reports progress.' : 'No workers launched.';
   $('waiting').hidden = !!s.workers.length;
   const existing = new Map([...$('workers').children].map(node => [node.value,node]));
   for (const [i,w] of s.workers.entries()) {
     const state = s.stopped ? 'Stopped' : !working ? (w.failed ? 'Failed' : 'Finished') :
-      w.repo ? 'Cloning' : w.starting ? 'Starting' : 'Idle';
+      w.item ? 'Working' : w.starting ? 'Starting' : 'Idle';
     let card = existing.get(w.worker);
     if (!card) {
       card = $('worker').content.firstElementChild.cloneNode(true);
@@ -346,60 +427,51 @@ function workerView(s) {
     }
     existing.delete(w.worker);
     card.setAttribute('aria-pressed', String($('source').value === w.worker));
-    const signature = [state,w.repo,w.last,w.done,w.failed].join('|');
+    const signature = [state,w.item,w.last,w.done,w.failed].join('|');
     if (card.dataset.signature === signature) continue;
     card.dataset.signature = signature;
     card.dataset.state = state;
     card.classList.toggle('issue', !!w.failed);
     card.querySelector('.badge').textContent = state;
     card.querySelector('.logs').textContent = reports.some(f => f.source === w.worker) ? 'Report →' : 'Logs →';
-    const repo = card.querySelector('.repo');
-    repo.textContent = w.repo || w.last || (w.starting && working ? 'Waiting for RCC' : 'No repository');
-    repo.title = repo.textContent;
-    card.querySelector('.finished').textContent = w.done + ' archived';
+    const current = card.querySelector('.work-item');
+    current.textContent = w.item || w.last || (w.starting && working ? 'Waiting for RCC' : 'No item');
+    current.title = current.textContent;
+    card.querySelector('.finished').textContent = w.done + ' completed';
     card.querySelector('.errors').textContent = w.failed + ' failed';
     card.querySelector('.errors').classList.toggle('bad', !!w.failed);
     const marks = (w.recent || []).map(item => {
       const mark = element('i','',item.result);
-      mark.title = item.repo + ' · ' + (item.result === 'done' ? 'archived' : 'failed');
+      mark.title = item.item + ' · ' + (item.result === 'done' ? 'completed' : 'failed');
       return mark;
     });
-    if (w.repo && working) marks.push(element('i','','cloning'));
+    if (w.item && working) marks.push(element('i','','working'));
     card.querySelector('.history').replaceChildren(...marks.slice(-24));
   }
   for (const card of existing.values()) card.remove();
 }
 
-// Only condense known Fetch Repos chatter. Unknown lines and failures stay visible.
 function activity(source, message) {
-  if (/^(?:\[fetchbot\] run=|Collecting task |={4,}(?: Running: \w+ =+)?$|Log \(html\): |\w+ status: PASS$)/.test(message)) return '';
-  if (source === 'pipeline') {
-    const stage = message.replace(/^==> \[[^\]]+\] /, '');
-    if (stage === 'producer') return 'Planning repositories';
-    if (stage === 'reporter') return 'Verifying archives';
-    if (stage === 'done rc=0' || stage === 'consumers joined failed_workers=0') return '';
-    return stage.replace(/^consumers (\d+) pending=(\d+)$/, 'Starting $1 workers for $2 repositories');
-  }
-  if (source === 'producer' && /^Producer \S+ \[[#-]+\]/.test(message)) return '';
-  if (source === 'queue-status' && message.startsWith('{"fetch_repos_')) return '';
-  if (source === 'reporter' && /^(?:Report: |Dashboard: |\{"verdict":)/.test(message)) return '';
-  if (source === 'reporter' && /^complete=True success=True /.test(message)) return 'Verification passed';
-  if (source === 'reporter' && /^complete=True success=False /.test(message))
-    return 'Verification finished with issues. See the full log for details.';
-  if (/^worker-\d+$/.test(source) && /^queue drained after /.test(message)) return '';
-  return message;
+  if (/^(?:Collecting task |={4,}|Log \(html\): |\w+ status: PASS$)/.test(message)) return '';
+  return source === 'pipeline' ? message.replace(/^==> \[[^\]]+\] /,'') : message;
+}
+
+function workerSource(source) {
+  return /^(worker|consumer)[-_ ]?\d+$/i.test(source);
 }
 
 function display(batch) {
   const fragment = document.createDocumentFragment();
+  const selectedSource = $('source').value;
+  const condensed = $('view').value === 'activity';
+  const query = $('find').value.toLowerCase();
   for (const line of batch) {
     const [seq, time, source, raw] = line;
-    const selected = $('source').value;
-    if (selected === 'consumers' ? !/^worker-\d+$/.test(source) : selected && selected !== source) continue;
-    const message = $('view').value === 'activity' ? activity(source, raw) : raw;
-    if (!message || !message.toLowerCase().includes($('find').value.toLowerCase())) continue;
+    if (selectedSource === '@workers' ? !workerSource(source) : selectedSource && selectedSource !== source) continue;
+    const message = condensed ? activity(source, raw) : raw;
+    if (!message || !message.toLowerCase().includes(query)) continue;
     const style = /\b(error|failed|exception|traceback)\b(?!["']?\s*[:=]\s*0\b)/i.test(message) ? 'fail' :
-      /\bwarn(ing)?\b/i.test(message) ? 'warn' : /\b(ok|success|passed|archived)\b/i.test(message) ? 'pass' : '';
+      /\bwarn(ing)?\b/i.test(message) ? 'warn' : /\b(ok|success|passed|completed)\b/i.test(message) ? 'pass' : '';
     const row = element('div', '', 'line ' + style);
     row.dataset.seq = seq;
     const prefix = '[' + source + '] ';
@@ -412,12 +484,52 @@ function display(batch) {
   lines.append(fragment);
   if (!lines.childElementCount) {
     lines.dataset.empty = $('find').value ? 'No lines match this filter.' :
-      selected?.active ? 'Waiting for output…' :
+      selectedSource ? 'No retained output for this source.' : selected?.active ? 'Waiting for output…' :
       $('view').value === 'activity' && rows.length ? 'No activity shown. Try Full log.' :
       'No output retained for this selection.';
   }
+  drawLogMap();
   if (following) lines.scrollTop = lines.scrollHeight;
   $('counter').textContent = lines.childElementCount + ' shown · ' + cursor + ' received';
+}
+
+function markLine(line) {
+  follow(false);
+  $('lines').querySelector('.marked')?.classList.remove('marked');
+  line.classList.add('marked');
+  line.scrollIntoView({block:'center'});
+}
+
+function drawLogMap() {
+  const list = $('lines');
+  const failures = [...list.querySelectorAll('.fail')];
+  $('log-map').hidden = !failures.length && list.childElementCount < 30;
+  if ($('log-map').hidden) return;
+  const jump = $('next-issue');
+  jump.hidden = !failures.length;
+  jump.textContent = 'Next error (' + failures.length + ')';
+  jump.onclick = () => {
+    const marked = list.querySelector('.marked');
+    markLine(failures[(failures.indexOf(marked)+1)%failures.length]);
+  };
+  const groups = $('log-buckets');
+  const length = Math.ceil(list.childElementCount/32);
+  const items = [...list.children];
+  let index = 0;
+  for (let i=0; i<items.length; i+=length) {
+    const part = items.slice(i,i+length);
+    const line = part.find(n=>n.classList.contains('fail')) || part.find(n=>n.classList.contains('warn')) || part[0];
+    let tick = groups.children[index++];
+    if (!tick) {
+      tick = element('button','');
+      groups.append(tick);
+    }
+    tick.className = line.classList.contains('fail') ? 'fail' : line.classList.contains('warn') ? 'warn' : '';
+    tick.title = 'Jump to line ' + line.dataset.seq + ' · ' + line.firstChild.textContent;
+    tick.setAttribute('aria-label',tick.title);
+    tick.onclick = () => markLine(line);
+  }
+  while (groups.childElementCount > index) groups.lastChild.remove();
 }
 
 function filterLogs() {
@@ -437,6 +549,60 @@ function follow(value) {
   $('follow').setAttribute('aria-pressed', String(value));
   if (value) filterLogs();
 }
+
+let logEvents = [], logLimited = false, eventFrame;
+
+function addEvents(packet) {
+  const last = logEvents.at(-1)?.seq || 0;
+  const fresh = packet.events.filter(event => event.seq > last);
+  logLimited ||= packet.limited;
+  logEvents = logEvents.concat(fresh).slice(-512);
+  if ((fresh.length || packet.final) && !eventFrame)
+    eventFrame = requestAnimationFrame(() => { eventFrame = 0; paintEvents(); });
+}
+
+function paintEvents() {
+  const panel = $('live-log');
+  panel.hidden = !['terminal','monitor'].includes(page) || (!logEvents.length && !logLimited);
+  if (panel.hidden || !panel.open) return;
+  const select = $('event-scope');
+  const workers = [...new Set(logEvents.map(e => e.refs.worker).filter(Boolean))].sort();
+  const scope = select.value;
+  const options = [new Option('All events',''),new Option('Run only','@run'),
+    ...workers.map(w => new Option(w,w))];
+  if (select.length !== options.length || options.some((o,i) => select.options[i]?.value !== o.value)) {
+    select.replaceChildren(...options);
+    select.value = workers.includes(scope) || scope === '@run' ? scope : '';
+  }
+  const events = logEvents.filter(e => !select.value || (e.refs.worker || '@run') === select.value);
+  $('event-count').textContent = '· ' + events.length + (selected?.active ? ' live' : ' retained');
+  $('event-note').textContent = logLimited ? 'Stream incomplete. See console or reports.' :
+    (logEvents[0]?.seq > 1 ? 'Last 512 events · ' : '') + 'Identifiers are scoped to this run';
+  const list = $('live-events');
+  const tail = list.scrollTop + list.clientHeight >= list.scrollHeight - 12;
+  if (list.dataset.scope !== select.value) {
+    list.replaceChildren();
+    list.dataset.scope = select.value;
+  }
+  while (list.firstChild && (!events.length || +list.firstChild.dataset.seq < events[0].seq))
+    list.firstChild.remove();
+  const last = Number(list.lastChild?.dataset.seq || 0);
+  const fragment = document.createDocumentFragment();
+  for (const e of events) {
+    if (e.seq <= last) continue;
+    const row = element('div','', 'line');
+    row.dataset.seq = e.seq;
+    const body = element('div',[e.run,e.task,e.label].filter(Boolean).join(' · '));
+    const keys = Object.entries(e.refs).filter(([k]) => k !== 'worker');
+    if (keys.length) body.append(element('small',keys.map(([k,v]) => k + ' ' + v).join(' · ')));
+    row.append(element('time',e.time),element('span',e.refs.worker || 'Run'),body);
+    fragment.append(row);
+  }
+  list.append(fragment);
+  if (tail) list.scrollTop = list.scrollHeight;
+}
+$('event-scope').onchange = paintEvents;
+$('live-log').ontoggle = paintEvents;
 
 function addLines(batch, final) {
   if (batch.length) {
@@ -458,17 +624,17 @@ function addLines(batch, final) {
       }
     }
   }
-  if (following && (batch.length || final)) display(batch);
+  if (page === 'terminal' && following && (batch.length || final)) display(batch);
   $('connection').textContent = final ? 'Run ended · up to 512 lines retained' : 'Live output';
 }
 
 async function watch() {
   stream?.abort();
   const current = stream = new AbortController();
-  let watched = '', after = 0;
+  let watched = run, after = cursor, eventAfter = logEvents.at(-1)?.seq || 0;
   while (!current.signal.aborted) {
     try {
-      const res = await request('stream?run=' + watched + '&after=' + after);
+      const res = await request('stream?run=' + watched + '&after=' + after + '&event_after=' + eventAfter);
       if (res.status === 204) return;
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let pending = '';
@@ -479,16 +645,23 @@ async function watch() {
         pending = parts.pop();
         for (const part of parts) {
           const packet = JSON.parse(part);
-          if (watched !== packet.run) after = 0;
+          if (watched !== packet.run) after = eventAfter = 0;
           watched = packet.run;
           if (packet.lines.length) after = packet.lines.at(-1)[0];
+          if (packet.events.length) eventAfter = packet.events.at(-1).seq;
           liveStatus(packet.state);
           if (run === packet.run && selected) {
             showState(packet.state);
+            addEvents(packet);
             addLines(packet.lines.filter(line => line[0] > cursor), packet.final);
+            if (packet.state.stage && page === 'terminal' && history.state.auto &&
+                following && !$('find').value && !$('source').value) {
+              history.replaceState({...history.state,page:'monitor',auto:false},'');
+              restore();
+            }
           }
           if (packet.final) {
-            if (page === 'activity') loadRuns();
+            if (browsing()) loadRuns();
             return;
           }
         }
@@ -513,16 +686,57 @@ function confirmAction(question, path, reason, action) {
   return new Promise(resolve => { modal.onclose = () => resolve(modal.returnValue === 'yes'); });
 }
 
-async function start(item, group, task, org = '', workers = 4, jatt = false) {
+function runOptions(item, choice) {
+  const panel = $('parameters');
+  panel.replaceChildren();
+  if (choice.steps) {
+    const route = choice.steps.map(s => s.task + (s.parallel ? ' × workers' : '')).join(' · ');
+    panel.append(element('small', 'Possible tasks · ' + route));
+  }
+  if (choice.fields.length) panel.append(element('small','Optional inputs detected in the project. Blank fields leave the environment unchanged.'));
+  const fields = new Map();
+  for (const key of choice.fields) {
+    const label = element('label',key);
+    const input = element('input','');
+    input.placeholder = 'Leave unchanged';
+    input.autocomplete = 'off';
+    if (key === choice.scope?.live) input.placeholder = '1 to enable live output';
+    if (/(MAX_WORKERS|WORKER_COUNT)$/.test(key)) {
+      input.type = 'number';
+      input.min = 1;
+      input.max = 16;
+    }
+    input.maxLength = 1024;
+    fields.set(key,input);
+    label.append(input);
+    panel.append(label);
+  }
+  const environment = element('select','');
+  if (item.environments.length && choice.group !== 'workflows') {
+    const label = element('label','Work-item environment');
+    environment.add(new Option('Use project environment',''));
+    for (const path of item.environments) environment.add(new Option(path, path));
+    label.append(environment);
+    panel.append(label);
+  }
+  return () => ({
+    inputs:Object.fromEntries([...fields].filter(([,input]) => input.value.trim()).map(([key,input]) => [key,input.value.trim()])),
+    environment:environment.value
+  });
+}
+
+async function start(item, choice) {
   if (active) return;
-  const title = group === 'pipeline' ? 'Archive ' + org + ' with up to ' + workers + ' workers' + (jatt ? ' and create a JATT capsule' : '') :
-    item.name + ' · ' + task;
-  const reason = 'This runs local code with your permissions. Only run robots you trust.';
-  if (!await confirmAction(title + '?', item.path, reason, group === 'pipeline' ? 'Run pipeline' : 'Run task')) return;
+  const {group, task} = choice;
+  const options = runOptions(item, choice);
+  const script = group === 'workflows';
+  const reason = script ? 'Runs this local Bash script with your permissions. It controls the steps and their order.' :
+    'Runs this RCC task with your permissions. Only run robots you trust.';
+  if (!await confirmAction('Run ' + task + '?', item.path, reason, script ? 'Run workflow' : 'Run task')) return;
   $('error').textContent = '';
   setBusy(true);
   try {
-    const res = await request('start', {path:item.path, group, task, org, workers, jatt});
+    const res = await request('start', {path:item.path, group, task, ...options()});
     const s = await res.json();
     liveStatus(s);
     openRun(s);
@@ -535,6 +749,7 @@ async function start(item, group, task, org = '', workers = 4, jatt = false) {
 $('issues').onclick = () => {
   const filtered = $('workers').classList.toggle('issues-only');
   $('issues').setAttribute('aria-pressed',String(filtered));
+  refreshOverview();
 };
 
 function filterRuns() {
@@ -546,6 +761,7 @@ function filterRuns() {
     if (!row.hidden) matches++;
   }
   $('no-runs').hidden = matches > 0;
+  refreshOverview();
   $('no-runs').textContent = $('runs').childElementCount ? 'No runs match these filters.' :
     'Your runs will appear here. Choose a task in Robots to start.';
 }
@@ -581,6 +797,7 @@ function runRow(s) {
 async function loadRuns() {
   try {
     const runs = await (await request('runs')).json();
+    setHistory(runs);
     $('runs').replaceChildren(...runs.map(runRow));
     filterRuns();
   } catch (e) { error(e); }
@@ -598,7 +815,8 @@ function openRun(s) {
 }
 
 function openLogs(source = '') {
-  const report = reports.find(f => matchesSource(f,source));
+  const matches = reports.filter(f => matchesSource(f,source));
+  const report = matches.length === 1 ? matches[0] : null;
   navigate(report ? 'report' : 'terminal', {source, view:'full', id:report?.id});
 }
 
@@ -607,7 +825,9 @@ function navigate(next, options = {}) {
   const target = workspace ? '' : options.run || run;
   if (next === page && target === run && !options.source && options.id == null) return;
   const drill = options.source || options.id != null;
-  const sameRun = target && target === run && !drill && !history.state.source;
+  if (page === 'terminal') history.replaceState({...history.state,find:$('find').value,
+    following,offset:$('lines').scrollTop},'');
+  const sameRun = target && target === run && !drill && !history.state.source && page !== 'terminal';
   const state = {page:next, run:target, ...options, from:sameRun ? history.state.from : page};
   if (sameRun) history.replaceState(state,'');
   else {
@@ -630,6 +850,10 @@ async function restore() {
     revision = -1;
     rows = [];
     cursor = 0;
+    logEvents = [];
+    logLimited = false;
+    $('event-scope').replaceChildren();
+    $('live-events').replaceChildren();
     for (const id of ['files','events','workers','outputs','lines','report-choice']) $(id).replaceChildren();
     $('issues').setAttribute('aria-pressed','false');
     $('workers').classList.remove('issues-only');
@@ -642,7 +866,7 @@ async function restore() {
   $('library-tools').hidden = page !== 'library' || !$('empty').hidden;
   $('activity').hidden = page !== 'activity';
   $('monitor').hidden = browsing() || changed;
-  if (page === 'activity') loadRuns();
+  if (browsing()) loadRuns();
   const back = page === 'library' ? 'activity' : page === 'activity' ? 'library' : state.from || 'activity';
   $('back').textContent = (browsing() ? '' : '← ') + pages[back];
   $('back').onclick = () => !browsing() && state.from ? history.back() : navigate(back);
@@ -654,8 +878,9 @@ async function restore() {
         if (ticket !== loadingRun) return;
         selected = detail.state;
         $('source').replaceChildren(new Option('All sources', ''));
-        if (selected.stage) $('source').add(new Option('All workers', 'consumers'));
+        if (selected.stage) $('source').add(new Option('All workers', '@workers'));
         $('view').value = selected.stage ? 'activity' : 'full';
+        addEvents(detail);
         addLines(detail.lines, !selected.active);
         if (selected.run === latest.run) {
           liveStatus(selected);
@@ -676,10 +901,15 @@ async function restore() {
     if (page === 'terminal') {
       $('view').value = state.view || (selected.stage ? 'activity' : 'full');
       selectSource(state.source);
-      $('find').value = '';
-      follow(true);
+      $('find').value = state.find || '';
+      follow(state.following !== false);
+      if (!following) {
+        filterLogs();
+        $('lines').scrollTop = state.offset || 0;
+      }
     }
     showState(selected);
+    paintEvents();
     paintFiles();
   }
   updateTabs();
@@ -688,11 +918,13 @@ async function restore() {
 
 function updateTabs() {
   document.body.dataset.page = page;
+  refreshOverview();
   document.title = [pages[page],selected?.title,'Robot Runner'].filter(Boolean).join(' · ');
   for (const button of sections) {
     const id = button.dataset.page;
     button.hidden = (['monitor','worker-heading'].includes(id) && !selected?.stage) ||
       (id === 'report' && !reports.length && page !== id);
+    if (id === 'worker-heading') button.hidden = !selected?.workers?.length && !selected?.steps?.some(step => step.parallel);
     if (id === page) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
@@ -706,6 +938,11 @@ for (const button of sections) button.onclick = () => {
   } else navigate(next);
 };
 window.onpopstate = restore;
+$('failed-workers').onclick = () => {
+  $('workers').classList.add('issues-only');
+  $('issues').setAttribute('aria-pressed','true');
+  navigate('worker-heading');
+};
 $('show-console').onclick = () => navigate('terminal');
 $('clear-source').onclick = () => {
   selectSource();
@@ -788,7 +1025,7 @@ function humanSize(n) {
 }
 
 function matchesSource(file,source) {
-  return source === 'consumers' ? /^worker-\d+$/.test(file.source) : file.source === source;
+  return source === '@workers' ? workerSource(file.source) : file.source === source;
 }
 
 async function loadFiles(s) {
@@ -805,7 +1042,7 @@ async function loadFiles(s) {
       card.querySelector('.logs').textContent = reports.some(f => f.source === card.value) ? 'Report →' : 'Logs →';
     }
     renderOutputs(selected,outcome(selected) === 'Failed');
-    if (history.state.auto && reports.length && !s.active && following && !$('find').value) {
+    if (history.state.auto && !s.stage && reports.length && !s.active && following && !$('find').value) {
       history.replaceState({...history.state, page:'report', auto:false}, '');
       return restore();
     }
@@ -835,6 +1072,7 @@ function paintFiles() {
 function filterFiles() {
   const query = $('file-search').value.trim().toLowerCase();
   const matches = files.filter(f => f.name.toLowerCase().includes(query));
+  refreshOverview();
   const bytes = files.reduce((sum, f) => sum + f.size, 0);
   $('size').textContent = matches.length + ' of ' + files.length + ' files · ' + humanSize(bytes) + ' total';
   $('get-all').disabled = !files.length;
@@ -1103,5 +1341,7 @@ async function updateLibrary(path, message = '') {
   } catch (e) { error(e); }
 }
 $('refresh').onclick = () => updateLibrary('library');
+setupOverview();
+paintTheme(root.dataset.theme);
 request('library').then(res => res.json()).then(library).catch(error);
 initialize();

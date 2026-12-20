@@ -94,14 +94,15 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(archive.read("file.bin"), b"")
 
     def test_standalone_sdk_log_decoded_and_masked(self):
-        with log.add_log_output(self.home):
+        messages = []
+        with log.add_in_memory_log_output(messages.append):
             log.start_run("Invoices")
             log.start_task("Check totals", __name__, __file__, 1)
             log.warn("password=hidden")
             log.end_task("Check totals", __name__, "PASS", "")
             log.end_run("Invoices", "PASS")
         self.output.mkdir()
-        url = self.run_task(lambda: (self.home / "output.robolog").rename(self.output / "output.robolog"))
+        url = self.run_task(lambda: (self.output / "output.robolog").write_text("".join(messages)))
         raw = self.listing(url)["output.robolog"]
         self.assertEqual(raw["kind"], "events")
         events = self.client.get(url + "/reports/" + str(raw["id"])).json()

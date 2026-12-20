@@ -1,15 +1,18 @@
 """Browser UI for trusted local robots. No network listener outside loopback."""
 
 import asyncio
+import gzip
 import json
 import os
 import secrets
 import socket
+import sys
 import tempfile
 import threading
 import webbrowser
 from collections import deque
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -17,21 +20,37 @@ from urllib.parse import quote
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
 from runner import Session
 from runner.library import Library
 from runner.reports import MAX_PREVIEW, Reports, event_lines
 
+ROOT = Path(__file__).parent
+THREE = Path(sys.prefix) / "share" / "runner-three"
+ASSETS = {"scene.js", "three.module.min.js", "three.core.min.js", "LICENSE"}
+PUBLIC = {"/", *("/ui/" + name for name in ASSETS)}
+
+
+@lru_cache(maxsize=len(ASSETS))
+def asset(name):
+    if name == "scene.js":
+        return gzip.compress((ROOT / name).read_bytes(), compresslevel=3)
+    return (THREE / (name + ".gz")).read_bytes()
+
+
+class Appearance(BaseModel):
+    theme: Literal["system", "light", "dark"]
+
 
 class Selection(BaseModel):
     path: str
     group: str
     task: str = ""
-    org: str = ""
-    workers: int = 4
-    jatt: bool = False
+    inputs: dict[str, str] = Field(default_factory=dict)
+    environment: str = ""
+    model_config = ConfigDict(extra="forbid")
 
 
 class Source(BaseModel):
@@ -46,6 +65,13 @@ def create_app(origin, key, *, home=None):
     previous_runs = deque(maxlen=19)
     current = None
     library = Library(home)
+    preference = library.home / "appearance"
+    try:
+        theme = preference.read_text().strip()
+    except OSError:
+        theme = "system"
+    if theme not in ("light", "dark"):
+        theme = "system"
     importing = asyncio.Lock()
     launching = asyncio.Lock()
 
@@ -65,6 +91,7 @@ def create_app(origin, key, *, home=None):
         finally:
             await asyncio.to_thread(session.stop)
             for console, _, _ in runs():
+                console.live.close()
                 console.reports.close()
 
     app = FastAPI(lifespan=lifespan, openapi_url=None)
@@ -73,23 +100,53 @@ def create_app(origin, key, *, home=None):
     async def local_only(request: Request, call_next):
         if (request.headers.get("host") != origin.removeprefix("http://")
                 or request.headers.get("origin", origin) != origin
-                or (request.url.path != "/" and not secrets.compare_digest(
+                or (request.url.path not in PUBLIC and not secrets.compare_digest(
                     request.headers.get("x-runner-key", "").encode(), key.encode()))):
             return Response(status_code=403)
         response = await call_next(request)
-        response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.update({"Referrer-Policy": "no-referrer",
                                  "X-Content-Type-Options": "nosniff",
                                  "Content-Security-Policy": "default-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"})
         return response
 
+    html = (ROOT / "index.html").read_text()
+    css = (ROOT / "runner.css").read_text()
+    js = (ROOT / "runner.js").read_text()
+    overview = (ROOT / "overview.js").read_text()
+    page = html.replace('<link rel="stylesheet" href="/runner.css">', f"<style>{css}</style>") \
+               .replace('<script src="/runner.js"></script>', f"<script>{js}</script>")
+
+    page = page.replace('<script src="/overview.js"></script>', f"<script>{overview}</script>")
+
     @app.get("/")
     async def index():
-        root = Path(__file__).parent
-        html = (root / "index.html").read_text()
-        css = (root / "runner.css").read_text()
-        js = (root / "runner.js").read_text()
-        return HTMLResponse(html.replace('<link rel="stylesheet" href="/runner.css">', f"<style>{css}</style>")
-                            .replace('<script src="/runner.js"></script>', f"<script>{js}</script>"))
+        return HTMLResponse(page.replace('data-theme="system"', f'data-theme="{theme}"', 1))
+
+    @app.post("/appearance")
+    async def appearance(settings: Appearance):
+        nonlocal theme
+        try:
+            preference.write_text(settings.theme)
+        except OSError as exc:
+            raise HTTPException(500, "Could not save the appearance.") from exc
+        theme = settings.theme
+        return settings
+
+    @app.get("/ui/{name}")
+    async def ui(name: str, request: Request):
+        if name not in ASSETS:
+            raise HTTPException(404)
+        try:
+            body = asset(name)
+        except FileNotFoundError as exc:
+            raise HTTPException(404) from exc
+        headers = {"Cache-Control": "private, max-age=86400", "Vary": "Accept-Encoding"}
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            headers["Content-Encoding"] = "gzip"
+        else:
+            body = gzip.decompress(body)
+        return Response(body, media_type="text/plain" if name == "LICENSE" else "text/javascript", headers=headers)
 
     @app.get("/library")
     async def read_library():
@@ -144,8 +201,8 @@ def create_app(origin, key, *, home=None):
             async with launching:
                 previous = state()
                 reports = await asyncio.to_thread(Reports, robot)
-                session.start(robot, selection.group, selection.task, selection.org, selection.workers,
-                              jatt=selection.jatt, reports=reports)
+                session.start(robot, selection.group, selection.task, inputs=selection.inputs,
+                              environment=selection.environment, reports=reports)
                 if current:
                     if len(previous_runs) == previous_runs.maxlen:
                         previous_runs.pop()[0].reports.close()
@@ -178,7 +235,8 @@ def create_app(origin, key, *, home=None):
     @app.get("/runs/{run}/detail")
     async def detail(run: str):
         console, snapshot = lookup(run)
-        return dict(state=snapshot, lines=console.after(0))
+        return dict(state=snapshot, lines=console.after(0), events=console.live.after(0),
+                    limited=console.live.limited)
 
     @app.get("/runs/{run}/artifacts")
     async def manifest(run: str):
@@ -233,17 +291,22 @@ def create_app(origin, key, *, home=None):
         return state()
 
     @app.get("/stream")
-    async def stream(run: str = "", after: int = 0):
+    async def stream(run: str = "", after: int = 0, event_after: int = 0):
         async def updates():
             console = session.console
             cursor = after if run == console.id else 0
+            event_cursor = event_after if run == console.id else 0
             previous = None
             while console is session.console:
                 snapshot = state()
                 final = not snapshot["active"] and console.closed
                 lines = console.after(cursor)
-                if lines or snapshot != previous or final:
-                    yield json.dumps(dict(run=console.id, state=snapshot, lines=lines, final=final)) + "\n"
+                events = console.live.after(event_cursor)
+                if lines or events or snapshot != previous or final:
+                    yield json.dumps(dict(run=console.id, state=snapshot, lines=lines, events=events,
+                                          limited=console.live.limited, final=final)) + "\n"
+                    if events:
+                        event_cursor = events[-1]["seq"]
                     previous = snapshot
                     if lines:
                         cursor = lines[-1][0]

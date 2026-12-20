@@ -1,0 +1,7 @@
+tasks:
+  Concurrent:
+    shell: python launch.py
+  Plain:
+    shell: python -c "print('console fallback')"
+artifactsDir: output
+environmentConfigs: [conda.yaml]

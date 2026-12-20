@@ -62,7 +62,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.connect().get("/library").json()["robots"], [])
 
     def test_upgrade_drops_only_old_default_and_allows_explicit_readd(self):
-        default = self.root / "fetch-repos-bot"
+        default = self.root / "robots"
         self.robot(default)
         local = {"kind": "local", "ref": ""}
         state = {"sources": {str(default): local, str(self.first): local}, "hidden": []}
