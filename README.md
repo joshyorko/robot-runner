@@ -182,7 +182,11 @@ No new project file, SDK or instrumentation is required.
   When a workflow reports stages, the diagram expands to show them.
   Select a task or stage to inspect its logs. **Workers** opens
   with live cards. Choose **Compare durations** or **Compare workers**
-  for the optional charts. Both views use observed stage markers, worker messages
+  for the optional charts. Compare workers by processed items, linked result
+  files or their size. Select a worker to open its logs or files. When a
+  report provides final item outcomes, those take precedence over console
+  counters. Retries are separate attempts. Shared outputs stay at run level.
+  Both views use observed stage markers, worker messages
   and available reports. Progress and queue counts appear only when emitted.
   Missing telemetry stays unavailable. Runner does not open a queue database,
   fetch work items, or ask an adapter to perform recovery.

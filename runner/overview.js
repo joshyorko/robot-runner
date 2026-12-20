@@ -95,16 +95,34 @@ function runMap(s) {
   }
   if (page === 'worker-heading' && s.workers?.length && $('worker-chart').getAttribute('aria-pressed') === 'true') {
     const filtered = $('workers').classList.contains('issues-only');
-    const items = s.workers.filter(w=>!filtered || w.failed).map(w=>({
-      id:w.worker,name:w.worker,amount:w.done+w.failed,unit:(w.done+w.failed)+' processed',
-      failedPart:w.failed/(w.done+w.failed || 1),
-      activity:s.stopped ? 'Stopped' : !s.active ? 'Finished' : w.item ? 'Working' : w.starting ? 'Starting' : 'Idle',
-      status:w.failed ? 'Failed' : s.active && w.item ? 'Running' : w.done ? 'Completed' : 'Unknown',
-      detail:[w.worker,w.item || w.last,w.done+' completed',w.failed+' failed'].filter(Boolean).join(' · '),
-      action:'Open logs',open:()=>openLogs(w.worker)
-    }));
-    return {title:'Work per worker',host:$('worker-page'),before:$('workers'),mode:'workers',
-      summary:items.length+' workers',items};
+    const workers = s.workers.filter(w=>!filtered || w.failed);
+    const metric = $('worker-metric').value;
+    const items = workers.map(w=>{
+      const files = workerFiles.get(w.worker);
+      const activity = workerStatus(s,w);
+      const done = w.done+w.failed;
+      const amount = metric === 'processed' ? done : metric === 'files' ? files?.count || 0 : files?.bytes || 0;
+      const unit = metric === 'processed' ? (w.measured ? done+' processed' : 'No count') :
+        !files?.count ? 'No files' : metric === 'files' ? amount+' files' : humanSize(amount);
+      const openFiles = metric !== 'processed' && files;
+      return {
+        id:w.worker,name:w.worker,amount,unit,activity,
+        failedPart:metric === 'processed' ? w.failed/(done || 1) : 0,
+        status:w.failed || w.abandoned ? 'Failed' : activity === 'Stopped' ? 'Stopped' :
+          activity === 'Working' ? 'Running' : activity === 'Finished' ? 'Completed' : 'Unknown',
+        detail:[w.worker,w.measured ? w.done+' completed · '+w.failed+' failed' : 'Item counts unavailable',
+          w.attempts != null && w.attempts !== done ? w.attempts+' attempts' : '',
+          w.abandoned ? w.abandoned+' abandoned' : '',artifactSummary(w.worker)].filter(Boolean).join(' · '),
+        fileSource:files ? w.worker : null,
+        action:openFiles ? 'View artifacts' : 'Open logs',
+        open:()=>openFiles ? navigate('artifacts',{fileSource:w.worker}) : openLogs(w.worker)
+      };
+    });
+    const known = workers.every(w=>w.measured);
+    const total = items.reduce((sum,item)=>sum+item.amount,0);
+    const summary = metric === 'processed' ? (known ? total+' processed' : 'Partial worker counts') :
+      metric === 'files' ? total+' linked artifacts' : humanSize(total)+' linked';
+    return {title:'Compare workers',host:$('worker-page'),before:$('workers'),mode:'workers',summary,items};
   }
   if (page === 'artifacts' && files.length > 1 && $('compare-files').getAttribute('aria-pressed') === 'true') {
     const ranked = visibleFiles().sort((a,b)=>b.size-a.size);
@@ -152,6 +170,7 @@ function renderOverview() {
     $('map-scroll').scrollLeft = 0;
   }
   $('map-title').textContent = data.title;
+  $('worker-metric').hidden = data.mode !== 'workers';
   $('map-summary').textContent = data.summary;
   $('map-action').hidden = !data.action;
   if (data.action) {
@@ -190,7 +209,9 @@ function renderOverview() {
       };
       bars.append(b);
     }
-    const label = [item.detail,item.unit,item.status === 'Unknown' ? '' : item.status,item.action].filter(Boolean).join(' · ');
+    const label = [item.detail,item.unit,item.activity || (item.status === 'Unknown' ? '' : item.status),item.action].filter(Boolean).join(' · ');
+    if (item.activity) b.dataset.activity = item.activity;
+    else delete b.dataset.activity;
     if (b.title !== label) {
       b.firstChild.textContent = item.name;
       b.lastChild.textContent = item.unit;
@@ -226,10 +247,14 @@ function focusColumn(index) {
   bars.querySelector('[data-focus]')?.removeAttribute('data-focus');
   bars.children[index].dataset.focus = '';
   const button = $('map-open');
+  $('map-files').hidden = !item.fileSource;
+  const byFiles = item.action === 'View artifacts';
+  $('map-files').textContent = byFiles ? 'Open logs →' : 'View artifacts →';
+  $('map-files').onclick = () => byFiles ? openLogs(item.fileSource) : navigate('artifacts',{fileSource:item.fileSource});
   const choice = item.choices?.[item.tier];
   if (choice) bars.children[index].setAttribute('aria-label',item.name+' · '+choice.task+' · Review task');
   const kind = $('map-kind');
-  kind.textContent = choice || item.status === 'Unknown' ? item.unit : (item.activity || item.status) + ' · '+item.unit;
+  kind.textContent = choice || (!item.activity && item.status === 'Unknown') ? item.unit : (item.activity || item.status) + ' · '+item.unit;
   kind.dataset.outcome = item.status;
   $('map-name').textContent = item.heading || item.name;
   $('map-info').textContent = item.detail.replace((item.heading || item.name)+' · ','');
@@ -292,6 +317,7 @@ function drawMap() {
 }
 
 function setupOverview() {
+  $('worker-metric').onchange = refreshOverview;
   $('map-switch').onclick = () => {preferTasks = !preferTasks;refreshOverview();};
   $('map-toggle').onclick = () => {
     collapsedMap = !collapsedMap;

@@ -27,6 +27,27 @@ def queue_counts(value):
     return result
 
 
+def worker_state(name):
+    return dict(worker=name, item=None, last=None, done=0, failed=0, starting=True,
+                recent=[], measured=False, attempts=None, abandoned=0)
+
+
+def worker_id(record):
+    name = record.get("worker_id")
+    if (isinstance(name, str) and re.fullmatch(r"[\w.-]{1,80}", name)
+            and name.lower() not in {"unknown", "pipeline", "rcc"}):
+        return name
+
+
+def count(value):
+    return type(value) is int and 0 <= value < 10**12
+
+
+def records(value):
+    if isinstance(value, list):
+        yield from (row for row in value if isinstance(row, dict))
+
+
 class Workflow:
     def __init__(self, choice):
         self.launcher = bool(choice.get("steps"))
@@ -85,8 +106,7 @@ class Workflow:
         for step in self.steps:
             if step["task"] == self.stage:
                 step.update(source="@workers", parallel=True)
-        worker = self.workers.setdefault(source, dict(worker=source, item=None, last=None, done=0,
-                                                      failed=0, starting=True, recent=[]))
+        worker = self.workers.setdefault(source, worker_state(source))
         message = line.removeprefix(f"[{source}] ")
         progress = PROGRESS.match(message)
         if progress:
@@ -96,18 +116,70 @@ class Workflow:
             else:
                 result = "failed" if action.lower() in ("failed", "error") else "done"
                 worker[result] += 1
-                worker.update(item=None, last=item, starting=False,
+                worker.update(item=None, last=item, starting=False, measured=True,
                               recent=worker["recent"][-23:] + [dict(item=item, result=result)])
         elif "queue drained" in message:
             worker.update(item=None, starting=False)
+
+    def reconcile(self, report, reports):
+        workers = self.workers.copy()
+        for row in records(report.get("workers")):
+            name = worker_id(row)
+            if not name:
+                continue
+            current = dict(workers.get(name) or worker_state(name))
+            workers[name] = current
+            for field in ("attempts", "abandoned", "busy_ms"):
+                if count(row.get(field)):
+                    current[field] = row[field]
+            done = row.get("succeeded", row.get("completed"))
+            if count(done) and count(row.get("failed")):
+                current.update(done=done, failed=row["failed"], measured=True, item=None, starting=False)
+
+        # Worker summaries may count retries. If the report has final item outcomes,
+        # replace attempt totals instead of adding them to the observed console counts.
+        totals = {}
+        owners = {}
+        for row in records(report.get("identities", report.get("results"))):
+            final = row.get("final", row)
+            if not isinstance(final, dict):
+                continue
+            name = worker_id(final)
+            if not name:
+                continue
+            status = row.get("status") or final.get("status")
+            if status in ("success", "succeeded", "completed", "failed", "failure"):
+                totals.setdefault(name, [0, 0])[int(status in ("failed", "failure"))] += 1
+            artifact = final.get("artifact")
+            path = artifact.get("path") if isinstance(artifact, dict) else artifact
+            if isinstance(path, str) and path in reports.items:
+                if owners.setdefault(path, name) != name:
+                    owners[path] = None
+        if totals:
+            # Partial reports can omit some workers. Do not erase independent
+            # measurements unless the final rows account for the entire run.
+            accounted = sum(sum(pair) for pair in totals.values())
+            expected = self.counts.get("succeeded", 0) + self.counts.get("failed", 0)
+            complete = "succeeded" in self.counts and accounted == expected
+            for name in (workers.keys() | totals.keys() if complete else totals.keys()):
+                done, failed = totals.get(name, (0, 0))
+                previous = workers.get(name) or worker_state(name)
+                workers[name] = dict(previous, done=done, failed=failed, measured=True,
+                                     starting=False, item=None)
+        reports.assign_workers(owners)
+        self.workers = workers
 
     def finish(self, reports):
         self.transition("done")
         self.finished = True
         if not reports or not reports.run_dir:
             return
+        for item in reports.items.values():
+            source = item["source"]
+            if WORKER.fullmatch(source):
+                self.workers.setdefault(source, worker_state(source))
         item = reports.items.get("final/report.json")
-        if not item or item["size"] > 4 * 1024 * 1024:
+        if not item or item["size"] > 32 * 1024 * 1024:
             return
         try:
             data = reports.download(item["id"])
@@ -115,9 +187,10 @@ class Workflow:
             if isinstance(report, dict):
                 if isinstance(report.get("counts"), dict):
                     self.counts = {k: v for k, v in report["counts"].items()
-                                   if k in {"accepted", "succeeded", "failed", "rejected"} and type(v) is int}
+                                   if k in {"accepted", "succeeded", "failed", "rejected"} and count(v)}
                 if isinstance(report.get("verdict"), str):
                     self.verdict = report["verdict"][:80]
+                self.reconcile(report, reports)
         except (IndexError, OSError, ValueError, RecursionError):
             pass  # Summaries are optional. Process exit status is authoritative.
 
@@ -126,7 +199,7 @@ class Workflow:
         if not self.steps and not self.workers:
             return signals
         workers = [dict(w) for w in self.workers.copy().values()]
-        workers.sort(key=lambda w: int(re.search(r"\d+$", w["worker"])[0]))
+        workers.sort(key=lambda w: re.sub(r"\d+", lambda m: m[0].zfill(12), w["worker"]))
         durations = self.durations.copy()
         if self.stage_start is not None and not self.finished:
             durations[self.stage] = int(time.monotonic() - self.stage_start)

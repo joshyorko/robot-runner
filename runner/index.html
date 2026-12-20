@@ -242,6 +242,7 @@
   <button type="button" class="worker" title="Open this worker's log">
     <span class="bar"><strong></strong><span class="badge"></span></span>
     <span class="work-item"></span>
+    <span class="worker-files"></span>
     <span class="history" aria-hidden="true"></span>
     <span class="bar stats"><span class="finished"></span><span class="errors"></span><span class="logs">Logs →</span></span>
   </button>
@@ -249,6 +250,11 @@
 <section id="navigator" aria-labelledby="map-title" hidden>
   <div class="map-head bar">
     <h2 id="map-title"></h2><span id="map-summary"></span>
+    <select id="worker-metric" aria-label="Compare workers by" hidden>
+      <option value="processed">Items processed</option>
+      <option value="files">Artifact count</option>
+      <option value="bytes">Artifact size</option>
+    </select>
     <button id="map-switch" hidden></button>
     <button id="map-action" class="jump" hidden></button>
     <button id="map-toggle" aria-expanded="true" aria-controls="chart-area">Collapse</button>
@@ -262,6 +268,7 @@
       <strong id="map-name"></strong>
       <span id="map-info"></span>
       <select id="task-select" aria-label="Selected task" hidden></select>
+      <button class="jump" id="map-files" hidden>View artifacts →</button>
       <button class="primary" id="map-open"></button>
     </div>
   </div>

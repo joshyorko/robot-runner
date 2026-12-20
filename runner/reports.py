@@ -203,6 +203,8 @@ class Reports:
                     if self.run_before.get(path) == sig:
                         continue
                     source = path.parts[1] if len(path.parts) > 2 and path.parts[0] == "logs" else "pipeline"
+                    if source == "console" and path.suffix == ".log":
+                        source = path.stem
                     self._save(self.run_dir / path, str(path), sig, source, final, warnings)
             except ScanError as exc:
                 warnings.add(str(exc))
@@ -271,6 +273,15 @@ class Reports:
                     self.version += 1
         except (OSError, ValueError):
             warnings.add("Some files changed or could not be copied. Check the original folder.")
+
+    def assign_workers(self, owners):
+        """Only tag already captured, unambiguous outputs. Never open a report path."""
+        with self.lock:
+            for path, worker in owners.items():
+                item = self.items.get(path)
+                if worker and item and item["source"] == "pipeline" and path.startswith(("artifacts/", "final/")):
+                    self.items[path] = dict(item, source=worker)
+            self.version += 1
 
     def summary(self):
         with self.lock:

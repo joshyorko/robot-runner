@@ -466,11 +466,45 @@ function stageFlow(s) {
 for (const [id,alternate] of [['stage-chart','Compare durations'],['worker-chart','Compare workers']]) {
   $(id).onclick = () => {
     const enable = $(id).getAttribute('aria-pressed') !== 'true';
+    if (id === 'worker-chart' && enable && !selected.workers.some(w=>w.measured) &&
+        selected.workers.some(w=>workerFiles.get(w.worker)?.count)) $('worker-metric').value = 'files';
     $(id).setAttribute('aria-pressed',String(enable));
     $(id).textContent = enable ? (id === 'stage-chart' ? 'Show pipeline' : 'Hide comparison') : alternate;
     stageFlow(selected);
     refreshOverview();
   };
+}
+
+const workerFiles = new Map();
+function indexWorkerFiles() {
+  workerFiles.clear();
+  for (const f of files) {
+    const entry = workerFiles.get(f.source) || {count:0,bytes:0,diagnostics:0};
+    if (f.diagnostic) entry.diagnostics++;
+    else {
+      entry.count++;
+      entry.bytes += f.size;
+    }
+    workerFiles.set(f.source,entry);
+  }
+}
+
+function workerStatus(s,w) {
+  if (s.stopped) return 'Stopped';
+  if (s.active && !s.collecting &&
+      (s.stage === 'starting' || s.steps.some(step=>step.parallel && step.task === s.stage))) {
+    if (w.item) return 'Working';
+    return w.starting ? 'Starting' : 'Idle';
+  }
+  if (w.failed) return 'Failed';
+  if (w.abandoned) return 'Incomplete';
+  return w.measured ? 'Finished' : 'Unknown';
+}
+
+function artifactSummary(worker) {
+  const entry = workerFiles.get(worker);
+  if (!entry?.count) return entry?.diagnostics ? 'Diagnostics only' : 'No linked artifacts';
+  return entry.count + (entry.count === 1 ? ' artifact · ' : ' artifacts · ') + humanSize(entry.bytes);
 }
 
 function workerView(s) {
@@ -503,8 +537,7 @@ function workerView(s) {
   $('waiting').hidden = !!s.workers.length;
   const existing = new Map([...$('workers').children].map(node => [node.value,node]));
   for (const [i,w] of s.workers.entries()) {
-    const state = s.stopped ? 'Stopped' : !working ? (w.failed ? 'Failed' : 'Finished') :
-      w.item ? 'Working' : w.starting ? 'Starting' : 'Idle';
+    const state = workerStatus(s,w);
     let card = existing.get(w.worker);
     if (!card) {
       card = $('worker').content.firstElementChild.cloneNode(true);
@@ -515,7 +548,8 @@ function workerView(s) {
     }
     existing.delete(w.worker);
     card.setAttribute('aria-pressed', String($('source').value === w.worker));
-    const signature = [state,w.item,w.last,w.done,w.failed].join('|');
+    const summary = artifactSummary(w.worker);
+    const signature = [state,w.item,w.last,w.done,w.failed,w.measured,w.attempts,w.busy_ms,summary].join('|');
     if (card.dataset.signature === signature) continue;
     card.dataset.signature = signature;
     card.dataset.state = state;
@@ -523,10 +557,14 @@ function workerView(s) {
     card.querySelector('.badge').textContent = state;
     card.querySelector('.logs').textContent = reports.some(f => f.source === w.worker) ? 'Report →' : 'Logs →';
     const current = card.querySelector('.work-item');
-    current.textContent = w.item || w.last || (w.starting && working ? 'Waiting for RCC' : 'No item');
+    const totals = [w.attempts != null ? w.attempts+' attempts' : '',
+      w.busy_ms != null ? elapsed(w.busy_ms/1000)+' busy' : ''].filter(Boolean).join(' · ');
+    current.textContent = w.item || w.last || totals || (w.starting && working ? 'Waiting for RCC' :
+      w.measured ? (w.done+w.failed)+' processed' : 'Item counts unavailable');
     current.title = current.textContent;
-    card.querySelector('.finished').textContent = w.done + ' completed';
-    card.querySelector('.errors').textContent = w.failed + ' failed';
+    card.querySelector('.worker-files').textContent = summary;
+    card.querySelector('.finished').textContent = (w.measured ? w.done : '—') + ' completed';
+    card.querySelector('.errors').textContent = (w.measured ? w.failed : '—') + ' failed';
     card.querySelector('.errors').classList.toggle('bad', !!w.failed);
     const marks = (w.recent || []).map(item => {
       const mark = element('i','',item.result);
@@ -534,7 +572,14 @@ function workerView(s) {
       return mark;
     });
     if (w.item && working) marks.push(element('i','','working'));
-    card.querySelector('.history').replaceChildren(...marks.slice(-24));
+    const history = card.querySelector('.history');
+    history.replaceChildren(...marks.slice(-24));
+    history.hidden = !marks.length && !w.done && !w.failed;
+    history.classList.toggle('totals', !marks.length);
+    if (!marks.length && w.done+w.failed) {
+      history.style.setProperty('--completed', 100*w.done/(w.done+w.failed)+'%');
+      history.title = w.done+' completed · '+w.failed+' failed';
+    }
   }
   for (const card of existing.values()) card.remove();
 }
@@ -545,7 +590,7 @@ function activity(source, message) {
 }
 
 function workerSource(source) {
-  return /^(worker|consumer)[-_ ]?\d+$/i.test(source);
+  return /^(worker|consumer)[-_ ]?\d+$/i.test(source) || selected?.workers?.some(w=>w.worker===source);
 }
 
 function timeline(recent = false) {
@@ -971,7 +1016,7 @@ function navigate(next, options = {}) {
   const workspace = ['library','activity'].includes(next);
   const target = workspace ? '' : options.run || run;
   if (next === page && target === run && !options.source && options.id == null) return;
-  const drill = options.source || options.id != null || options.view != null;
+  const drill = options.source || options.fileSource || options.id != null || options.view != null;
   if (page === 'terminal') history.replaceState({...history.state,find:$('find').value,
     following,offset:$('lines').scrollTop},'');
   const sameRun = target && target === run && !drill && !history.state.source && page !== 'terminal';
@@ -999,6 +1044,8 @@ async function restore() {
     $('worker-chart').textContent = 'Compare workers';
     selected = null;
     files = [];
+    workerFiles.clear();
+    $('worker-metric').value = 'processed';
     reports = [];
     revision = -1;
     rows = [];
@@ -1191,6 +1238,8 @@ async function loadFiles(s) {
     const manifest = await (await request('runs/' + s.run + '/artifacts')).json();
     if (s.run !== run || s.revision !== revision) return;
     files = manifest;
+    indexWorkerFiles();
+    if (selected.workers?.length) workerView(selected);
     const source = $('file-source');
     const previous = source.value;
     const sources = [...new Set(files.map(f=>f.source))];
@@ -1217,7 +1266,15 @@ async function loadFiles(s) {
 }
 
 function paintFiles() {
-  if (page === 'artifacts') filterFiles();
+  if (page === 'artifacts') {
+    const source = history.state.fileSource;
+    if (source && workerFiles.has(source)) {
+      $('file-source').value = source;
+      $('file-search').value = '';
+      fileGroup = workerFiles.get(source).count ? 'results' : 'diagnostics';
+    }
+    filterFiles();
+  }
   if (page !== 'report') return;
   const choice = $('report-choice');
   const source = history.state.source;

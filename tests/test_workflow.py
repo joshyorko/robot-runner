@@ -305,3 +305,74 @@ def write():
         robot = self.robot()
         self.assertEqual([choice["task"] for choice in robot["choices"]], ["Package"])
         self.assertFalse(robot["environments"])
+
+
+class WorkerResultsTests(unittest.TestCase):
+    def finish(self, report, files=(), console=()):
+        from runner.reports import Reports
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        snapshots = Reports({"path": str(root)}, root / "run")
+        self.addCleanup(snapshots.close)
+        for name in files:
+            path = snapshots.run_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"result")
+        final = snapshots.run_dir / "final"
+        final.mkdir(parents=True, exist_ok=True)
+        (final / "report.json").write_text(json.dumps(report))
+        flow = Workflow({})
+        for source, message in console:
+            flow.observe(source, message)
+        snapshots.capture()
+        flow.finish(snapshots)
+        state = flow.snapshot()
+        return state, {w["worker"]:w for w in state.get("workers", [])}, {f["name"]:f for f in snapshots.manifest()}
+
+    def test_report_restores_work_and_artifact_owners_without_console_progress(self):
+        names = [f"worker-{i}" for i in range(1,6)]
+        files = [f"artifacts/item-{i}.zip" for i in range(122)]
+        identities = [{"status":"succeeded", "final":{"worker_id":names[i%5],
+                       "artifact":{"path":path, "bytes":999}}} for i,path in enumerate(files)]
+        state,workers,manifest = self.finish(
+            {"counts":{"accepted":122,"succeeded":122,"failed":0}, "identities":identities},
+            files + ["logs/worker-1/launch-1/log.html","logs/console/worker-1.log","final/shared.zip"],
+            [(name,"unrelated startup message") for name in names])
+        self.assertEqual(state["done"],122)
+        self.assertEqual([workers[name]["done"] for name in names],[25,25,24,24,24])
+        self.assertTrue(all(w["measured"] for w in workers.values()))
+        self.assertTrue(all(manifest[path]["source"] == names[i%5] for i,path in enumerate(files)))
+        self.assertEqual(manifest[files[0]]["size"],6)
+        self.assertTrue(manifest["logs/console/worker-1.log"]["diagnostic"])
+        self.assertEqual(manifest["logs/console/worker-1.log"]["source"],"worker-1")
+        self.assertEqual(manifest["final/shared.zip"]["source"],"pipeline")
+
+    def test_attempts_are_not_double_counted_and_final_status_wins(self):
+        report = {"workers":[{"worker_id":"worker-1","succeeded":1,"failed":2,"attempts":3},
+                             {"worker_id":"worker-2","succeeded":1,"failed":0,"attempts":1}],
+                  "identities":[{"status":"succeeded","attempts":[{"worker_id":"worker-1","status":"failed"}],
+                                 "final":{"worker_id":"worker-2","artifact":"artifacts/ok.zip"}},
+                                {"status":"failed","final":{"worker_id":"worker-1","status":"success"}}]}
+        state,workers,files = self.finish(report,["artifacts/ok.zip"],[("worker-1","first - completed")])
+        self.assertEqual(state["done"],2)
+        self.assertEqual(workers["worker-1"]["attempts"],3)
+        self.assertEqual((workers["worker-1"]["done"],workers["worker-1"]["failed"]),(0,1))
+        self.assertEqual(files["artifacts/ok.zip"]["source"],"worker-2")
+
+    def test_summaries_and_missing_evidence_are_distinct(self):
+        state,workers,_ = self.finish({"workers":[{"worker_id":"east","succeeded":0,"failed":0},
+            {"worker_id":"west","succeeded":2,"failed":1},None,{"worker_id":"unknown"}]},
+            ["logs/worker-3/launch-1/log.html"])
+        self.assertEqual(state["done"],3)
+        self.assertTrue(workers["east"]["measured"])
+        self.assertEqual(workers["west"]["failed"],1)
+        self.assertFalse(workers["worker-3"]["measured"])
+        self.assertNotIn("unknown",workers)
+
+    def test_untrusted_or_ambiguous_paths_do_not_assign_shared_files(self):
+        rows = [{"worker_id":w,"status":"completed","artifact":path} for w,path in [
+            ("worker-1","artifacts/shared"), ("worker-2","artifacts/shared"),
+            ("worker-2","../outside"), ("worker-3","logs/worker-1/one.log")]]
+        _,_,files = self.finish({"results":rows},["artifacts/shared","logs/worker-1/one.log"])
+        self.assertEqual(files["artifacts/shared"]["source"],"pipeline")
+        self.assertEqual(files["logs/worker-1/one.log"]["source"],"worker-1")
+        self.assertNotIn("../outside",files)
