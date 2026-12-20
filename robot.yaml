@@ -1,0 +1,13 @@
+tasks:
+  Runner:
+    shell: python -m runner
+
+devTasks:
+  UnitTests:
+    shell: python -m unittest discover -s tests -v
+
+environmentConfigs:
+  - conda.yaml
+artifactsDir: output
+ignoreFiles:
+  - .gitignore
