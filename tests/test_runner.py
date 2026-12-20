@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from runner import HOME, Session, catalog, default_folder
+from runner import HOME, Session, catalog
 from runner.__main__ import create_app
 from runner.console import Console, LIMIT, MAX_LINE
 
@@ -59,15 +59,6 @@ class RunnerTests(unittest.TestCase):
         item = catalog(path)["robots"][0]
         self.assertTrue(item["guided"])
         return item
-
-    def test_sibling_discovery_only_in_robots_folder(self):
-        with patch.dict("os.environ", {"ROBOT_FOLDER": ""}):
-            with patch("runner.HOME", self.robot):
-                self.assertEqual(default_folder(), self.robot)
-            with patch("runner.HOME", self.root / "robots" / "fetch-repos-bot"):
-                self.assertEqual(default_folder(), self.root / "robots")
-                with patch.dict("os.environ", {"ROBOT_FOLDER": str(self.robot)}):
-                    self.assertEqual(default_folder(), str(self.robot))
 
     def test_producer_and_follow_up_share_run_without_leaking_to_other_robots(self):
         session = Session()
@@ -130,10 +121,11 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(session.status()["stopped"])
 
     def test_only_selected_tasks_can_be_started(self):
-        app = create_app("http://testserver", "test", self.root, self.root / "data")
+        app = create_app("http://testserver", "test", home=self.root / "data")
         with TestClient(app) as client, patch("runner.subprocess.Popen") as popen:
             self.assertEqual(client.get("/library").status_code, 403)
             client.headers["X-Runner-Key"] = "test"
+            client.post("/library/add", json={"kind": "local", "source": str(self.robot)}).raise_for_status()
             self.assertEqual(client.get("/library").status_code, 200)
             self.assertEqual(client.get("/library", headers={"Origin": "https://example.org"}).status_code, 403)
             self.assertEqual(client.get("/library", headers={"Host": "example.org"}).status_code, 403)
@@ -175,10 +167,11 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(console.after(LIMIT + 4)[0][-1], str(LIMIT))
 
     def test_stream_authorization_and_resume(self):
-        app = create_app("http://testserver", "test", self.root, self.root / "data")
+        app = create_app("http://testserver", "test", home=self.root / "data")
         with TestClient(app) as client:
             self.assertEqual(client.get("/stream").status_code, 403)
             client.headers["X-Runner-Key"] = "test"
+            client.post("/library/add", json={"kind": "local", "source": str(self.robot)}).raise_for_status()
             self.assertEqual(client.get("/stream").status_code, 204)
             with patch("runner.launch") as launch:
                 launch.return_value.stdout = io.BytesIO(b"first\nsecond\n")

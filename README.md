@@ -21,7 +21,7 @@ Press Ctrl+C in the terminal to shut down Runner and stop the active run.
 
 ## Add a robot
 
-Select **+ Add robot**. Adding reads task names. Choose **Run** separately to
+Your library starts empty. Select **+ Add robot**. Adding reads task names. Choose **Run** separately to
 execute a task.
 
 - **Local folder** accepts a path such as `~/robots` or `~/robots/invoices`.
@@ -43,10 +43,10 @@ add a local Git checkout you maintain. **Remove** takes a robot out of the
 library and leaves its files in place.
 
 Runner stores the library and imported projects under
-`$XDG_DATA_HOME/robot-runner` (default `~/.local/share/robot-runner`). On first
-launch it looks for a containing or sibling `robots` directory, then a sibling
-`fetch-repos-bot` checkout, then projects under this directory. To select a
-different starting folder, use `ROBOT_FOLDER=/path/to/robots rcc run -t Runner`.
+`$XDG_DATA_HOME/robot-runner` (default `~/.local/share/robot-runner`).
+Runner only scans folders you add. On upgrade, if the first saved local folder
+matches a previous automatic location, Runner removes it from the library.
+You can add it again with **+ Add robot**.
 
 ## Tasks and output
 

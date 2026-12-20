@@ -14,19 +14,6 @@ from runner.console import Console
 HOME = Path(__file__).resolve().parent.parent
 
 
-def default_folder():
-    if os.getenv("ROBOT_FOLDER"):
-        return os.environ["ROBOT_FOLDER"]
-    parent = HOME.parent
-    if parent.name == "robots":
-        return parent
-    if (parent / "robots").is_dir():
-        return parent / "robots"
-    if (parent / "fetch-repos-bot" / "robot.yaml").is_file():
-        return parent / "fetch-repos-bot"
-    return HOME
-
-
 def catalog(folder):
     root = Path(folder).expanduser().resolve()
     if not root.is_dir():

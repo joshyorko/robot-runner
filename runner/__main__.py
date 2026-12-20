@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from runner import Session, default_folder
+from runner import Session
 from runner.library import Library
 
 
@@ -35,9 +35,9 @@ class Source(BaseModel):
     ref: str = ""
 
 
-def create_app(origin, key, folder, home=None):
+def create_app(origin, key, *, home=None):
     session = Session()
-    library = Library(folder, home)
+    library = Library(home)
     importing = asyncio.Lock()
 
     @asynccontextmanager
@@ -165,7 +165,7 @@ def main():
     with socket.socket() as sock, tempfile.TemporaryDirectory(prefix="robot-runner-") as tmp:
         sock.bind(("127.0.0.1", 0))
         origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        app = create_app(origin, key, default_folder())
+        app = create_app(origin, key)
         # Keep the session key out of RCC's captured console and HTTP access logs.
         shortcut = Path(tmp) / "open.html"
         shortcut.write_text(f'<meta http-equiv="refresh" content="0;url={origin}/#{key}">')

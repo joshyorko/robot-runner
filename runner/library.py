@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from runner import catalog
+from runner import HOME, catalog
 
 
 def data_dir():
@@ -61,12 +61,11 @@ def pull(repo, ref, stage):
 
 
 class Library:
-    def __init__(self, folder, home=None):
-        self.folder = str(Path(folder).expanduser().resolve())
+    def __init__(self, home=None):
         self.home = home or data_dir()
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.file = self.home / "library.json"
-        self.update("startup")
+        self.update()
 
     def import_robot(self, kind, source, ref="", filename=""):
         if kind == "github":
@@ -109,17 +108,20 @@ class Library:
         # Serialize only catalog changes, never a network pull or an active task.
         with (self.home / "library.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            save = not self.file.exists()
-            if not save:
-                state = json.loads(self.file.read_text())
-            else:
-                state = {"sources": {}, "hidden": []}
+            state = json.loads(self.file.read_text()) if self.file.exists() else {"sources": {}, "hidden": []}
             sources = state["sources"]
             hidden = set(state["hidden"])
-            if action == "startup" and (save or os.getenv("ROBOT_FOLDER")):
-                if self.folder not in sources:
-                    sources[self.folder] = {"kind": "local", "ref": ""}
-                    save = True
+            save = "version" not in state
+            if save:
+                # The original format inserted a default folder before any user additions.
+                first = next(iter(sources), None)
+                parent = HOME.parent
+                defaults = {HOME, parent / "robots", parent / "fetch-repos-bot"}
+                if parent.name == "robots":
+                    defaults.add(parent)
+                if first and Path(first) in defaults and sources[first]["kind"] == "local":
+                    del sources[first]
+                state["version"] = 1
             if action == "add":
                 if not path.strip():
                     raise ValueError("Enter a robot folder.")
@@ -152,6 +154,6 @@ class Library:
                 with tempfile.NamedTemporaryFile("w", dir=self.home, delete=False) as out:
                     json.dump(state, out)
                 os.replace(out.name, self.file)
-            self.current = dict(folder=self.folder, skipped=skipped,
+            self.current = dict(skipped=skipped,
                                 robots=[r for p, r in robots.items() if p not in hidden])
             return self.current

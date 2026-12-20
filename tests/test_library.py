@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 import unittest
@@ -20,7 +21,7 @@ class LibraryTests(unittest.TestCase):
         self.client = self.connect()
 
     def connect(self):
-        app = create_app("http://testserver", "test", self.first, self.home)
+        app = create_app("http://testserver", "test", home=self.home)
         return TestClient(app, headers={"X-Runner-Key": "test"})
 
     def robot(self, path):
@@ -32,6 +33,7 @@ class LibraryTests(unittest.TestCase):
         return self.client.post("/library/add", json=dict(kind=kind, source=str(source), ref=ref))
 
     def test_persistent_discovery_and_remove_without_deleting(self):
+        self.add("local", self.first).raise_for_status()
         folder = self.root / "more robots"
         local = folder / "second"
         self.robot(local)
@@ -45,13 +47,30 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual([r["name"] for r in current], ["initial", "third"])
         self.assertEqual(len(self.add("local", local).json()["robots"]), 3)
 
-    def test_explicit_start_folder_extends_existing_library(self):
-        other = self.root / "different"
-        self.robot(other)
-        with patch.dict("os.environ", {"ROBOT_FOLDER": str(other)}):
-            create_app("http://testserver", "test", other, self.home)
-        self.assertEqual([r["name"] for r in self.connect().get("/library").json()["robots"]],
-                         ["initial", "different"])
+    def test_empty_start_refresh_and_restart_even_with_robot_folder(self):
+        with patch.dict("os.environ", {"ROBOT_FOLDER": str(self.first)}), patch("runner.library.catalog") as scan:
+            self.home = self.root / "fresh"
+            self.client = client = self.connect()
+            self.assertEqual(client.get("/library").json()["robots"], [])
+            self.assertEqual(client.post("/library").json()["robots"], [])
+            scan.assert_not_called()
+        self.add("local", self.first).raise_for_status()
+        self.client.post("/library/remove", params={"path": str(self.first)}).raise_for_status()
+        self.assertEqual(self.connect().get("/library").json()["robots"], [])
+
+    def test_upgrade_drops_only_old_default_and_allows_explicit_readd(self):
+        default = self.root / "fetch-repos-bot"
+        self.robot(default)
+        local = {"kind": "local", "ref": ""}
+        state = {"sources": {str(default): local, str(self.first): local}, "hidden": []}
+        (self.home / "library.json").write_text(json.dumps(state))
+        with patch("runner.library.HOME", self.root / "robot-runner"):
+            client = self.connect()
+            self.assertEqual([r["name"] for r in client.get("/library").json()["robots"]], ["initial"])
+            self.assertTrue((default / "robot.yaml").exists())
+            client.post("/library/remove", params={"path": str(self.first)}).raise_for_status()
+            client.post("/library/add", json={"kind": "local", "source": str(default)}).raise_for_status()
+            self.assertEqual(self.connect().get("/library").json()["robots"][0]["path"], str(default))
 
     def test_failed_add_is_not_saved(self):
         saved = (self.home / "library.json").read_bytes()
@@ -92,7 +111,7 @@ class LibraryTests(unittest.TestCase):
 
         with patch("runner.library.run_import", side_effect=import_repo):
             robots = self.add("github", "user/repo", "v2").json()["robots"]
-        self.assertEqual([r["name"] for r in robots], ["initial", "repo"])
+        self.assertEqual([r["name"] for r in robots], ["repo"])
         self.assertFalse(list(self.home.rglob("partial")))
 
     def test_upload_and_bundle_path_share_one_copy(self):
