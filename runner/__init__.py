@@ -41,6 +41,9 @@ def catalog(folder):
                 groups[key] = list(entries)
             if not any(groups.values()):
                 raise ValueError
+            outputs = data.get("artifactsDir")
+            if isinstance(outputs, str) and outputs and "\0" not in outputs:
+                groups["output"] = str(path / outputs)
             robots.append(dict(name=path.name, path=str(path), guided=archives.supported(path, groups["tasks"]), **groups))
         except (OSError, ValueError, yaml.YAMLError, RecursionError):
             skipped.append(path.name)
@@ -72,6 +75,7 @@ class Session:
     """One active launch across browser tabs. Called from the app event loop."""
 
     def __init__(self):
+        self.output = None
         self.process = None
         self.pipeline = None
         self.title = ""
@@ -90,11 +94,13 @@ class Session:
                         jatt=snap.get("jatt", False), capsule=snap.get("capsule"), jatt_error=snap.get("jatt_error", False),
                         archive_error=bool(report.get("final_archive", {}).get("error")),
                         failed=bool(snap["error"]),
-                        stopped=snap["cancelled"], path=snap["run_dir"])
+                        stopped=snap["cancelled"], path=snap["run_dir"],
+                        zip=snap.get("zip"))
         if self.process:
             code = self.process.poll()
             return dict(title=self.title, run=self.console.id, active=code is None or self.stopping.locked(),
-                        code=code, stopped=self.stopped)
+                        code=code, stopped=self.stopped,
+                        output=self.output if code is not None and self.output and Path(self.output).is_dir() else None)
         return {}
 
     def start(self, robot, group, task="", org="", workers=4, *, jatt=False):
@@ -126,6 +132,7 @@ class Session:
             self.process = launch(robot, group, task, org=org if producer else "", run_id=run_id)
             if producer:
                 self.run_ids[robot["path"]] = run_id
+            self.output = robot.get("output")
             self.pipeline, self.stopped = None, False
             self.title = f"{robot['name']} · {task}"
             console.follow(console.pipe, self.process.stdout)

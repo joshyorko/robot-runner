@@ -23,6 +23,7 @@ class RunnerTests(unittest.TestCase):
         self.robot = self.root / "another robot"
         self.robot.mkdir()
         (self.robot / "robot.yaml").write_text(
+            "artifactsDir: my output\n"
             "tasks:\n  Run Task:\n    shell: python run.py\n"
             "devTasks:\n  Check:\n    shell: python test.py\n"
         )
@@ -104,7 +105,11 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(popen.call_args.args[0][1:],
                              ["run", "-s", "robot-runner-target", "-r", str(self.robot / "robot.yaml"), "--dev", "-t", "Check", "--silent"])
             self.assertEqual(popen.call_args.kwargs["cwd"], self.robot)
+            output = self.robot / "my output"
+            output.mkdir()
+            self.assertIsNone(session.status()["output"])
             popen.return_value.poll.return_value = 10
+            self.assertEqual(session.status()["output"], str(output))
             self.assertEqual(session.status()["code"], 10)
             self.assertFalse(session.status()["active"])
 

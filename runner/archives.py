@@ -26,7 +26,7 @@ class Pipeline:
         self.finished = self.cancelled = False
         self.report = self.error = None
         self.stage = "starting"
-        self.capsule = None
+        self.capsule = self.archive = None
         self.jatt_error = False
         self.workers = {}
         self.total = 0
@@ -64,6 +64,9 @@ class Pipeline:
                                    cwd=self.root, env=self.env, stdout=out, stderr=subprocess.STDOUT,
                                    timeout=900)
             self.report = json.loads((self.run_dir / "final/report.json").read_text())
+            archive = self.run_dir / "final/all-repos.zip"
+            if archive.is_file() and not self.report.get("final_archive", {}).get("error"):
+                self.archive = str(archive)
             if (self.jatt and not cancelled and self.report.get("complete")
                     and (self.report.get("success") or self.env.get("FRB_REQUIRE_SUCCESS") != "1")):
                 haul = self.report.get("jatt", {}).get("haul")
@@ -118,5 +121,5 @@ class Pipeline:
                     total=counts.get("accepted", self.total), workers=workers,
                     finished_items=counts.get("succeeded", 0) + counts.get("failed", 0) if counts else
                     sum(w["done"] + w["failed"] for w in workers),
-                    jatt=self.jatt, capsule=self.capsule, jatt_error=self.jatt_error,
+                    jatt=self.jatt, capsule=self.capsule, zip=self.archive, jatt_error=self.jatt_error,
                     report=self.report, error=self.error, cancelled=self.cancelled, run_dir=str(self.run_dir))

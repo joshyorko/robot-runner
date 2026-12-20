@@ -23,10 +23,12 @@ class CapsuleTests(unittest.TestCase):
             self.run.start("fixture", 3, jatt=jatt)
         return launch.call_args
 
-    def finish(self, code, haul=None):
+    def finish(self, code, haul=None, *, archive=False):
         final = self.run.run_dir / "final"
         final.mkdir()
         report = dict(complete=True, success=True, verdict="success", counts={"succeeded": 2})
+        if archive:
+            (final / "all-repos.zip").touch()
         if haul:
             report["jatt"] = {"haul": haul}
         (final / "report.json").write_text(json.dumps(report))
@@ -55,11 +57,14 @@ class CapsuleTests(unittest.TestCase):
     def test_plain_pipeline_does_not_require_a_capsule(self):
         call = self.start(jatt=False)
         self.assertEqual(call.args[0], ["bash", "scripts/run_pipeline.sh"])
-        self.assertFalse(self.finish(0)["failed"])
+        state = self.finish(0)
+        self.assertFalse(state["failed"])
+        self.assertIsNone(state["zip"])
 
     def test_pack_failure_preserves_archive_counts(self):
         self.start()
-        state = self.finish(1)
+        state = self.finish(1, archive=True)
+        self.assertEqual(state["zip"], str(self.run.run_dir / "final/all-repos.zip"))
         self.assertTrue(state["failed"])
         self.assertTrue(state["jatt_error"])
         self.assertEqual(state["counts"]["succeeded"], 2)

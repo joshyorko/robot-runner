@@ -8,14 +8,23 @@
   <div class="brand"><span class="logo" aria-hidden="true">R</span> Robot Runner</div>
   <small>Local workspace</small>
   <a href="#library" aria-current="location"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="4"/><path d="M12 2v4M8 11v4m8-4v4"/></svg>Robots</a>
+  <small id="run-label" hidden>Current run</small>
   <a href="#monitor" hidden><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Overview</a>
   <a href="#worker-heading" hidden><svg viewBox="0 0 24 24"><circle cx="8" cy="7" r="4"/><path d="M1 21v-2q0-5 7-5t7 5v2M16 4q7 3 0 7m2 4q5 0 5 6"/></svg>Workers</a>
   <a href="#terminal" hidden><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h6"/></svg>Console</a>
 </nav>
 <main>
 <header>
-  <span id="crumb">Workspace &nbsp; / &nbsp; Robots</span>
-  <div id="running" hidden><span id="running-name"></span><button class="stop">Stop run</button></div>
+  <button id="back" class="jump" hidden>← Back</button>
+  <strong id="job" hidden></strong>
+  <span id="state" role="status" hidden></span>
+  <span id="progress" hidden></span>
+  <div id="running" hidden><button class="jump" id="running-name"></button><button class="stop">Stop run</button></div>
+  <div class="bar" id="library-heading"><h1>Robots</h1><span id="total"></span></div>
+  <div class="bar" id="library-tools">
+  <input type="search" id="search" placeholder="Find a robot or task" aria-label="Find a robot or task">
+  <button id="refresh">Refresh</button>
+  </div>
   <button class="primary" id="add">+ Add robot</button>
 </header>
 <dialog id="dialog" aria-labelledby="add-title">
@@ -28,18 +37,21 @@
     </div>
     <div id="local">
       <label>Folder path<input id="folder" placeholder="~/robots/my-robot" required></label>
-      <small>Choose a robot or a folder of robots. Runner looks one level down.</small>
+      <small>Enter a robot folder or a folder containing several robots.</small>
     </div>
     <div id="github" hidden>
       <label>GitHub repository<input id="repository" placeholder="owner/repo or https://github.com/owner/repo" required disabled></label>
-      <label>Branch, tag or commit (optional)<input id="ref" placeholder="Default branch" disabled></label>
+      <details><summary>Choose a different revision</summary><label>Branch, tag or commit<input id="ref" placeholder="Default branch" disabled></label></details>
       <small>Downloads a local copy. For private repos, set up Git credentials on this machine.</small>
     </div>
     <div id="bundle" hidden>
       <label>Choose an RCC bundle<input type="file" id="file" disabled></label>
       <label>Or enter a local file path<input id="bundle-path" placeholder="~/Downloads/my-robot.py" disabled></label>
-      <small>RCC extracts the project files. The first run builds the environment from the robot's configuration.</small>
+      <small>Choose a bundle created with rcc robot bundle. Runner extracts the files and sets up the environment on first run.</small>
     </div>
+    <label id="download" hidden>Download folder<input id="destination" placeholder="~/robots" disabled>
+      <small>Runner creates a project folder here and remembers this location.</small>
+    </label>
     <small>Only add robots you trust. Tasks run with your permissions when you press Run.</small>
     <p id="add-error" role="alert"></p>
     <div class="bar">
@@ -48,16 +60,19 @@
     </div>
   </form>
 </dialog>
-<p id="notice" role="status"></p>
+<dialog id="confirm" aria-labelledby="question">
+  <form method="dialog">
+    <h2 id="question"></h2>
+    <p id="reason"></p>
+    <code id="target"></code>
+    <div class="bar"><button value="cancel" autofocus>Cancel</button><button class="primary" id="proceed" value="yes"></button></div>
+  </form>
+</dialog>
 <p id="error" role="alert"></p>
 <section id="monitor" hidden>
-  <div class="bar">
-    <span id="state" role="status"></span><strong id="job"></strong>
-    <span id="progress"></span><button id="stop" class="stop" hidden>Stop run</button>
-    <button id="fold" aria-expanded="true">Collapse</button>
-  </div>
   <div id="details">
     <section hidden id="pool" aria-label="Worker activity">
+      <div id="overview">
       <ol class="flow" id="steps" aria-label="Pipeline stages"></ol>
       <dl id="metrics">
         <div><dt>Repositories</dt><dd id="planned"></dd></div>
@@ -66,38 +81,46 @@
         <div><dt>In progress</dt><dd id="cloning"></dd></div>
         <div><dt>Remaining</dt><dd id="remaining"></dd></div>
       </dl>
+      </div>
       <div class="bar" id="worker-heading">
         <h2>Workers</h2><span id="pool-count" class="count"></span>
         <span id="busy" class="badge"></span><span id="processed"></span>
+        <button id="show-workers" class="jump">View workers →</button>
+        <button id="issues" hidden aria-pressed="false">Failures only</button>
+        <button id="density" hidden>Show cards</button>
       </div>
       <progress id="bar" aria-label="Repositories processed"></progress>
-      <div id="workers"></div>
+      <div id="strip" aria-label="Worker log shortcuts"></div>
+      <div id="workers" hidden></div>
+      <div id="waiting" hidden>Workers appear when the producer queues repositories.</div>
+      <div id="recent">
+        <div class="bar"><h2>Recent activity</h2><button class="jump" id="show-console">Open console →</button></div>
+        <div id="events"></div>
+      </div>
     </section>
-    <div id="terminal">
+    <div id="terminal" hidden>
       <div class="tools">
         <b>Console</b>
+        <button id="stop" class="stop" hidden>Stop run</button>
         <select id="view" aria-label="Output detail" hidden>
           <option value="activity">Activity</option>
           <option value="full">Full log</option>
         </select>
+        <button id="clear-source" hidden></button>
         <select id="source" aria-label="Log source"><option value="">All sources</option></select>
         <input type="search" id="find" placeholder="Filter output" aria-label="Filter output">
         <button id="follow" aria-pressed="true">Pause</button>
-        <button id="save" title="Download visible lines">Save</button>
+        <button id="save" title="Download visible lines">Save visible</button>
         <button id="expand" aria-pressed="false">Expand</button>
       </div>
       <div id="lines" tabindex="0" role="region" aria-label="Run output"></div>
       <div class="foot"><span id="connection"></span><span id="counter"></span></div>
     </div>
   </div>
-  <div id="capsule" hidden></div>
-  <details id="location" hidden><summary>Run folder</summary><div id="path"></div></details>
+  <div id="outputs" hidden></div>
 </section>
-<div id="library" class="bar library">
-  <h1>Robots</h1><span id="total"></span>
-  <input type="search" id="search" placeholder="Find a robot or task" aria-label="Find a robot or task">
-  <button id="refresh">Refresh</button>
-</div>
+<section id="library">
+<p id="notice" role="status"></p>
 <p id="skipped"></p>
 <div id="empty" hidden>
   <svg viewBox="0 0 200 84" width="200" height="84" fill="none" aria-hidden="true">
@@ -107,34 +130,43 @@
     <path d="m95 32 15 10-15 10z" fill="#82e5ff"/>
   </svg>
   <h2>Add your first robot</h2>
-  <div>Choose a source to bring its tasks into your library.</div>
+  <div>A robot is a project with a <code>robot.yaml</code> file. Add one to see its tasks.</div>
   <div class="bar"><button value="local">Local folder</button><button value="github">GitHub</button><button value="bundle">RCC bundle</button></div>
 </div>
+<div id="columns" class="columns" hidden><span>Robot</span><span>Source</span><span>Run</span></div>
 <div id="robots"></div>
+<p id="no-match" hidden>No robots or tasks match your search. <button class="jump">Clear search</button></p>
+</section>
 </main>
-<template id="card">
+<template id="robot">
   <article>
-    <div class="bar"><h2></h2><span class="count"></span></div>
-    <small class="location"></small>
-    <div class="bar origin"><span></span><button class="remove">Remove</button></div>
-    <div class="tasks"></div>
-    <details><summary></summary><div class="devTasks"></div></details>
+    <div class="columns">
+      <button class="open-robot" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <strong></strong>
+      </button>
+      <span class="origin"></span>
+      <button class="launch"></button>
+    </div>
+    <div class="settings" hidden>
+      <div class="tasks"></div>
+      <details><summary></summary><div class="devTasks"></div></details>
+      <div class="bar"><code class="location"></code><button class="remove">Remove</button></div>
+    </div>
   </article>
 </template>
 <template id="worker">
-  <button type="button" class="worker" title="Filter console by worker">
+  <button type="button" class="worker" title="Open this worker's log">
     <span class="bar"><strong></strong><span class="badge"></span></span>
     <span class="repo"></span>
     <span class="history" aria-hidden="true"></span>
-    <span class="bar stats"><span class="finished"></span><span class="errors"></span><span class="logs">Logs ↘</span></span>
+    <span class="bar stats"><span class="finished"></span><span class="errors"></span><span class="logs">Logs →</span></span>
   </button>
 </template>
 <template id="archive">
   <form class="pipeline">
-    <ol class="flow" aria-label="Pipeline preview"></ol>
-    <b>Archive repositories</b>
-    <input name="org" aria-label="GitHub user or organization" placeholder="GitHub user or organization" required maxlength="39" pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,38}">
-    <label><input type="checkbox" name="jatt"> Create JATT capsule after archiving</label>
+    <label class="account">GitHub account<input name="org" title="Enter a GitHub username or organization, without the URL" placeholder="User or organization" required maxlength="39" pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,38}"></label>
+    <label><input type="checkbox" name="jatt"> Also pack a JATT capsule</label>
     <div class="bar">
       <label>Workers <input name="workers" type="number" min="1" max="16" value="4" required></label>
       <button class="run">Run pipeline</button>
