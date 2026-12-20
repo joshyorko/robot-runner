@@ -15,6 +15,9 @@ from robocorp import log
 
 CHUNK = 256 * 1024
 MAX_PREVIEW = 32 * 1024 * 1024
+TEXT_PREVIEW = 64 * 1024
+TEXT_SUFFIXES = {".txt", ".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".log", ".xml",
+                 ".md", ".yaml", ".yml", ".html", ".htm", ".run"}
 MAX_ENTRIES = 50000
 RESERVE = 256 * 1024 * 1024
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -127,6 +130,22 @@ def order(item):
     return re.sub(r"\d+", lambda m: m[0].zfill(10), item["name"])
 
 
+def diagnostic_names(items, pipeline):
+    """Classify known runtime products without discarding any snapshot bytes."""
+    html = {item["name"].rpartition("/")[0] for item in items if item["kind"] == "html" and item["size"]}
+    root = "output" if pipeline else ""
+    for item in items:
+        name = item["name"]
+        parent, _, leaf = name.rpartition("/")
+        if parent == root and (leaf in {"stdout.log", "stderr.log", "journal.run"} or
+                               re.fullmatch(r"environment_[\w-]+_freeze\.yaml", leaf)):
+            yield name
+        elif pipeline and (name == "stages.log" or (parent == "logs/console" and leaf.endswith(".log"))):
+            yield name
+        elif parent in html and re.fullmatch(r"output(?:_\d+)?\.robolog", leaf, re.I):
+            yield name
+
+
 class Reports:
     def __init__(self, robot, run_dir=None):
         self.run_dir = run_dir
@@ -147,6 +166,7 @@ class Reports:
             self.output = None
             self.warnings.add(f"Output capture disabled. {exc}")
         self.items = {}
+        self.diagnostics = set()
         self.store = None
         self.lock = threading.Lock()
         self.closed = False
@@ -198,7 +218,9 @@ class Reports:
         if final:
             self.before.clear()
             self.run_before.clear()
+            diagnostics = set(diagnostic_names(list(self.items.values()), self.run_dir is not None))
             with self.lock:
+                self.diagnostics = diagnostics
                 self.warnings.update(warnings)
                 self.version += 1
 
@@ -253,15 +275,19 @@ class Reports:
     def summary(self):
         with self.lock:
             return dict(artifacts=len(self.items), revision=self.version,
+                        results=len(self.items) - len(self.diagnostics),
                         warnings=sorted(self.warnings))
 
     def manifest(self):
         with self.lock:
             items = list(self.items.values())
-        return [{k: v for k, v in item.items() if k not in ("offset", "signature")}
+            diagnostics = self.diagnostics
+        return [dict(id=item["id"], name=item["name"], size=item["size"], source=item["source"],
+                     kind=item["kind"], diagnostic=item["name"] in diagnostics,
+                     text=Path(item["name"]).suffix.lower() in TEXT_SUFFIXES)
                 for item in sorted(items, key=order)]
 
-    def download(self, index=None):
+    def download(self, index=None, *, results_only=False):
         with self.lock:
             if not self.store or not self.items:
                 raise IndexError
@@ -270,6 +296,10 @@ class Reports:
                 if index < 0:
                     raise IndexError
                 items = [items[index]]
+            elif results_only:
+                items = [item for item in items if item["name"] not in self.diagnostics]
+                if not items:
+                    raise IndexError
             return Download(os.dup(self.store.fileno()), items)
 
     def close(self):
@@ -284,6 +314,15 @@ class Download:
     def __init__(self, fd, items):
         self.file = os.fdopen(fd, "rb")
         self.items = items
+
+    def preview_text(self):
+        item, = self.items
+        if Path(item["name"]).suffix.lower() not in TEXT_SUFFIXES:
+            raise ValueError
+        data = os.pread(self.file.fileno(), min(TEXT_PREVIEW, item["size"]), item["offset"])
+        if b"\0" in data:
+            raise ValueError
+        return dict(content=data.decode("utf-8-sig", errors="replace"), truncated=item["size"] > len(data))
 
     def chunks(self, item):
         offset, size = item["offset"], item["size"]

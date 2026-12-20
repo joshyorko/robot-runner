@@ -96,9 +96,16 @@ for more space. Standalone `.robolog` files have a decoded event view.
 Previews are limited to 32 MiB per file and 5,000 decoded events. The
 original files remain available in **Artifacts**.
 
-**Artifacts** lists new and changed files in the project's `artifactsDir`
-(default `output/`), including subfolders. Filter by path, download one file
-or choose **Download ZIP** for the entire snapshot. **Copy path** points at
+**Artifacts** opens on **Results** with new or changed task files and reports
+from the project's `artifactsDir` (default `output/`) and any recognized run
+folder. **Diagnostics** keeps RCC's console captures, journal, environment
+freeze, pipeline console logs and raw Robocorp parts with a matching HTML
+report. A standalone Robocorp log stays in Results. The grouping uses known
+paths and names. Unrecognized files stay in Results.
+
+Search by path or filter by source. **Preview** opens up to 64 KiB of text
+inline. **Results ZIP** downloads every result and **All files ZIP** includes
+diagnostics too. Both ZIPs ignore search and source filters. **Copy path** points at
 the original location on disk, which later runs may reuse. The snapshots
 and downloads contain original, unmasked data. Review them before sharing.
 

@@ -58,7 +58,8 @@ class ReportTests(unittest.TestCase):
             files = self.listing(url)
             self.assertEqual(list(files), ["a/b/c/d/e/log.html"])
             item, = files.values()
-            self.assertEqual(set(item), {"id", "name", "kind", "size", "source"})
+            self.assertEqual(set(item), {"id", "name", "kind", "size", "source", "diagnostic", "text"})
+            self.assertFalse(item["diagnostic"])
             preview = self.client.get(url + "/reports/0")
             self.assertTrue(preview.headers["content-type"].startswith("text/plain"))
             self.assertIn(marker, preview.text)
@@ -92,6 +93,60 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(sorted(archive.namelist()), sorted(files))
             self.assertEqual(archive.read("résultats/file.bin"), payload)
             self.assertEqual(archive.read("file.bin"), b"")
+
+    def test_results_and_complete_zip_use_the_same_snapshot_and_ids(self):
+        results = {"results.csv", "trace.log", "debug.json", "report.html", "log.html",
+                   "batch/stdout.log", "batch/other.robolog", "batch/output.robolog",
+                   "empty/output.robolog", "empty/log.html", "another/log.html"}
+        diagnostics = {"stdout.log", "stderr.log", "journal.run", "environment_linux_amd64_freeze.yaml",
+                       "output.robolog", "output_2.robolog", "another/output_12.robolog"}
+
+        def write():
+            for name in results | diagnostics:
+                path = self.output / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("" if name == "empty/log.html" else name)
+
+        url = self.run_task(write)
+        files = self.listing(url)
+        self.assertEqual({name for name, f in files.items() if f["diagnostic"]}, diagnostics)
+        state = self.client.get(url + "/detail").json()["state"]
+        self.assertEqual(state["artifacts"], len(results | diagnostics))
+        self.assertEqual(state["results"], len(results))
+        for suffix, expected in [("?results_only=true", results), ("", results | diagnostics)]:
+            response = self.client.get(url + "/artifacts.zip" + suffix)
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                self.assertEqual(set(archive.namelist()), expected)
+        for name in diagnostics:
+            self.assertEqual(self.client.get(url + "/artifacts/" + str(files[name]["id"])).text, name)
+
+    def test_only_runtime_files_are_still_available(self):
+        self.output.mkdir()
+        url = self.run_task(lambda: (self.output / "stderr.log").write_text("diagnostic"), code=1)
+        self.assertEqual(self.client.get(url + "/artifacts.zip?results_only=true").status_code, 404)
+        self.assertEqual(self.client.get(url + "/artifacts.zip").status_code, 200)
+        self.assertEqual(self.client.get(url + "/artifacts/0").text, "diagnostic")
+
+    def test_text_previews_are_bounded_private_and_do_not_span_files(self):
+        def write():
+            self.output.mkdir()
+            (self.output / "plain.txt").write_bytes(b"one")
+            (self.output / "empty.csv").touch()
+            (self.output / "large.log").write_bytes(b"a" * 70000)
+            (self.output / "binary.txt").write_bytes(b"hi\x00")
+            (self.output / "page.html").write_text("<script>bad()</script>")
+
+        url = self.run_task(write)
+        files = self.listing(url)
+        def preview(name, **kwargs):
+            return self.client.get(f"{url}/artifacts/{files[name]['id']}/text", **kwargs)
+        self.assertEqual(preview("plain.txt",headers={"X-Runner-Key":""}).status_code, 403)
+        self.assertEqual(preview("plain.txt").json(), {"content":"one","truncated":False})
+        self.assertEqual(preview("empty.csv").json()["content"], "")
+        self.assertEqual(preview("binary.txt").status_code, 415)
+        self.assertTrue(preview("large.log").json()["truncated"])
+        self.assertEqual(len(preview("large.log").json()["content"]), 65536)
+        self.assertIn("application/json", preview("page.html").headers["content-type"])
 
     def test_standalone_sdk_log_decoded_and_masked(self):
         messages = []
@@ -142,6 +197,8 @@ class ReportTests(unittest.TestCase):
         self.output.mkdir()
         (self.output / "extra.json").touch()
         snapshot.capture()
+        classified = {f["name"] for f in snapshot.manifest() if f["diagnostic"]}
+        self.assertEqual(classified, {"logs/worker-1/launch-1/output.robolog", "logs/console/worker-1.log"})
         archive = snapshot.download()
         snapshot.close()
         with zipfile.ZipFile(io.BytesIO(b"".join(archive.stream(True)))) as bundle:

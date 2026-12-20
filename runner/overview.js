@@ -32,7 +32,7 @@ function historyMap() {
       const seconds = Math.max(0,(s.finished || Date.now()/1000) - s.started);
       const clock = time.format(new Date(s.started*1000));
       return {id:s.run, name:clock, heading:s.title, amount:seconds, unit:seconds<1 ? '<1s' : elapsed(seconds), status:outcome(s),
-        detail:s.title+' · '+clock+' · '+s.artifacts+' files', action:'Open run', open:()=>openRun(s)};
+        detail:s.title+' · '+clock+' · '+s.results+' results', action:'Open run', open:()=>openRun(s)};
     })
   };
 }
@@ -106,9 +106,8 @@ function runMap(s) {
     return {title:'Work per worker',host:$('worker-page'),before:$('workers'),mode:'workers',
       summary:items.length+' workers',items};
   }
-  if (page === 'artifacts' && files.length > 1) {
-    const query = $('file-search').value.trim().toLowerCase();
-    const ranked = files.filter(f=>f.name.toLowerCase().includes(query)).sort((a,b)=>b.size-a.size);
+  if (page === 'artifacts' && files.length > 1 && $('compare-files').getAttribute('aria-pressed') === 'true') {
+    const ranked = visibleFiles().sort((a,b)=>b.size-a.size);
     if (ranked.length < 2) return;
     const items = ranked.slice(0,8).map(f=>({
       id:String(f.id),name:f.name.split('/').at(-1),amount:f.size,unit:humanSize(f.size),status:'Unknown',

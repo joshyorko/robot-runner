@@ -244,18 +244,19 @@ def create_app(origin, key, *, home=None):
         console, _ = lookup(run)
         return await asyncio.to_thread(console.reports.manifest)
 
-    def download(run, index=None):
+    def download(run, index=None, *, results_only=False):
         console, _ = lookup(run)
         try:
-            return console.reports.download(index)
+            return console.reports.download(index, results_only=results_only)
         except IndexError as exc:
             raise HTTPException(404, "Artifact unavailable.") from exc
 
     @app.get("/runs/{run}/artifacts.zip")
-    async def archive(run: str):
-        data = download(run)
+    async def archive(run: str, results_only: bool = False):
+        data = download(run, results_only=results_only)
+        suffix = "-results" if results_only else ""
         return StreamingResponse(data.stream(True), media_type="application/zip",
-                                 headers={"Content-Disposition": f'attachment; filename="runner-{run}.zip"'},
+                                 headers={"Content-Disposition": f'attachment; filename="runner-{run}{suffix}.zip"'},
                                  background=BackgroundTask(data.file.close))
 
     @app.get("/runs/{run}/artifacts/{index}")
@@ -267,6 +268,15 @@ def create_app(origin, key, *, home=None):
                                  headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}",
                                           "Content-Length": str(item["size"])},
                                  background=BackgroundTask(data.file.close))
+
+    @app.get("/runs/{run}/artifacts/{index}/text")
+    async def artifact_text(run: str, index: int):
+        data = download(run, index)
+        with data.file:
+            try:
+                return await asyncio.to_thread(data.preview_text)
+            except ValueError as exc:
+                raise HTTPException(415, "No text preview. Download the original file.") from exc
 
     @app.get("/runs/{run}/reports/{index}")
     async def preview(run: str, index: int):

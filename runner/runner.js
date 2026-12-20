@@ -331,7 +331,7 @@ function showState(s) {
   $('queue-stats').replaceChildren(...(s.queues || []).map((row,i) =>
     element('small','Queue ' + (i+1) + ' · ' + row.total + ' total · ' + row.pending + ' pending · ' +
       row.in_progress + ' active · ' + row.done + ' done · ' + row.failed + ' failed')));
-  $('file-count').textContent = s.artifacts || '';
+  $('file-count').textContent = s.results || '';
   $('capture-warning').textContent = s.warnings.join(' ');
   if (s.revision !== revision) loadFiles(s);
   renderOutputs(s, failed);
@@ -932,7 +932,7 @@ function runRow(s) {
     {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}));
   started.dateTime = when.toISOString();
   row.append(title, element('span',outcome(s),'result'), started,
-    element('span',s.finished ? elapsed(s.finished - s.started) : 'Live'), element('span',s.artifacts + ' ›'));
+    element('span',s.finished ? elapsed(s.finished - s.started) : 'Live'), element('span',s.results + ' ›'));
   row.onclick = () => openRun(s);
   return row;
 }
@@ -1006,6 +1006,9 @@ async function restore() {
     $('issues').setAttribute('aria-pressed','false');
     $('workers').classList.remove('issues-only');
     $('file-search').value = '';
+    $('file-source').replaceChildren();
+    fileGroup = 'results';
+    $('compare-files').setAttribute('aria-pressed','false');
   }
   if (page !== 'report' || changed) clearPreview();
   $('error').textContent = '';
@@ -1184,6 +1187,12 @@ async function loadFiles(s) {
     const manifest = await (await request('runs/' + s.run + '/artifacts')).json();
     if (s.run !== run || s.revision !== revision) return;
     files = manifest;
+    const source = $('file-source');
+    const previous = source.value;
+    const sources = [...new Set(files.map(f=>f.source))];
+    source.replaceChildren(new Option('All sources',''),...sources.map(s=>new Option(s,s)));
+    source.hidden = sources.length < 2;
+    if (sources.includes(previous)) source.value = previous;
     const html = files.filter(f => f.kind === 'html' && f.size);
     const folders = new Set(html.map(f => f.name.slice(0, f.name.lastIndexOf('/')+1)));
     reports = html.concat(files.filter(f => f.kind === 'events' &&
@@ -1219,19 +1228,79 @@ function paintFiles() {
   }
 }
 
-function filterFiles() {
+let fileGroup = 'results';
+
+function visibleFiles() {
   const query = $('file-search').value.trim().toLowerCase();
-  const matches = files.filter(f => f.name.toLowerCase().includes(query));
+  const source = $('file-source').value;
+  return files.filter(f => f.diagnostic === (fileGroup === 'diagnostics') &&
+    (!source || f.source === source) && f.name.toLowerCase().includes(query));
+}
+
+function previewButton(file, row) {
+  const button = element('button','Preview','jump');
+  button.setAttribute('aria-expanded','false');
+  button.setAttribute('aria-label','Preview ' + file.name);
+  button.onclick = async () => {
+    const old = $('files').querySelector('.text-preview');
+    if (old) {
+      const trigger = old.previousElementSibling.querySelector('[aria-expanded]');
+      trigger.setAttribute('aria-expanded','false');
+      trigger.textContent = 'Preview';
+      old.remove();
+      if (trigger === button) return;
+    }
+    button.setAttribute('aria-expanded','true');
+    button.textContent = 'Close';
+    const preview = element('div','','text-preview');
+    const body = element('pre','Loading…');
+    body.tabIndex = 0;
+    preview.append(body);
+    row.after(preview);
+    try {
+      const data = await (await request('runs/'+run+'/artifacts/'+file.id+'/text')).json();
+      body.textContent = data.content || 'Empty file';
+      if (data.truncated) preview.prepend(element('small','Showing the first 64 KiB. Download for the full file.'));
+    } catch (e) { body.textContent = e.message; }
+  };
+  row.append(button);
+}
+
+function filterFiles() {
+  const results = files.filter(f=>!f.diagnostic);
+  const diagnostics = files.length - results.length;
+  const matches = visibleFiles();
+  for (const button of $('file-groups').children) {
+    button.textContent = button.value === 'results' ? 'Results '+results.length : 'Diagnostics '+diagnostics;
+    button.setAttribute('aria-pressed',String(button.value === fileGroup));
+  }
   refreshOverview();
   const bytes = files.reduce((sum, f) => sum + f.size, 0);
-  $('size').textContent = matches.length + ' of ' + files.length + ' files · ' + humanSize(bytes) + ' total';
+  const outputBytes = results.reduce((sum,f)=>sum+f.size,0);
+  const visibleBytes = matches.reduce((sum,f)=>sum+f.size,0);
+  $('size').textContent = matches.length+' shown · '+humanSize(visibleBytes)+' · '+
+    (fileGroup === 'results' ? 'Task output and reports' : 'Runtime files and supporting logs');
+  $('compare-files').hidden = matches.length < 2;
+  $('compare-files').textContent = $('compare-files').getAttribute('aria-pressed') === 'true' ? 'Hide comparison' : 'Compare sizes';
+  $('get-results').disabled = !results.length;
+  $('get-results').onclick = () => downloadFile($('get-results'), null, outputBytes, true);
+  $('get-results').title = 'All results, including files outside this search · '+humanSize(outputBytes);
+  $('get-all').title = 'Results and diagnostics · '+humanSize(bytes);
   $('get-all').disabled = !files.length;
   $('get-all').onclick = () => downloadFile($('get-all'), null, bytes);
   const list = $('files');
   list.replaceChildren();
   if (!matches.length) {
-    list.append(element('div', files.length ? 'No files match this search.' : selected.active ?
-      'Files appear as reports finish and the run ends.' : 'No new files captured for this run.', 'empty-list'));
+    const empty = element('div', $('file-search').value || $('file-source').value ? 'No matching files in this group.' :
+      selected.active ? 'Files appear as reports finish and the run ends.' :
+      fileGroup === 'diagnostics' ? 'No diagnostic files captured.' : 'No task output or reports captured.', 'empty-list');
+    const other = fileGroup === 'results' ? 'diagnostics' : 'results';
+    if (other === 'diagnostics' ? diagnostics : results.length) {
+      const open = element('button','Show '+other+' →','jump');
+      open.onclick = () => $('file-groups').querySelector('[value="'+other+'"]').click();
+      empty.append(open);
+    }
+    list.append(empty);
   }
   let offset = 0;
   function more() {
@@ -1250,7 +1319,7 @@ function filterFiles() {
           navigate('report',{id:f.id});
         };
         row.append(open);
-      }
+      } else if (f.text) previewButton(f,row);
       const get = element('button','Download');
       get.setAttribute('aria-label','Download ' + f.name);
       get.onclick = () => downloadFile(get, f, f.size);
@@ -1268,10 +1337,20 @@ function filterFiles() {
   more();
 }
 $('file-search').oninput = filterFiles;
+$('file-source').onchange = filterFiles;
+for (const button of $('file-groups').children) button.onclick = () => {
+  fileGroup = button.value;
+  filterFiles();
+};
+$('compare-files').onclick = () => {
+  const button = $('compare-files');
+  button.setAttribute('aria-pressed',String(button.getAttribute('aria-pressed') !== 'true'));
+  filterFiles();
+};
 
-async function downloadFile(button, file, bytes) {
-  const filename = file ? file.name.split('/').at(-1) : 'runner-' + run + '.zip';
-  const path = 'runs/' + run + '/artifacts' + (file ? '/' + file.id : '.zip');
+async function downloadFile(button, file, bytes, resultsOnly = false) {
+  const filename = file ? file.name.split('/').at(-1) : 'runner-' + run + (resultsOnly ? '-results.zip' : '.zip');
+  const path = 'runs/' + run + '/artifacts' + (file ? '/' + file.id : resultsOnly ? '.zip?results_only=true' : '.zip');
   const label = button.textContent;
   button.disabled = true;
   button.textContent = 'Saving…';

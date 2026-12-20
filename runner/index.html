@@ -95,7 +95,7 @@
     </select>
 
   </div>
-  <div class="run-row run-columns" aria-hidden="true"><span>Run</span><span>Status</span><span>Started</span><span>Duration</span><span>Files</span></div>
+  <div class="run-row run-columns" aria-hidden="true"><span>Run</span><span>Status</span><span>Started</span><span>Duration</span><span>Results</span></div>
   <div id="runs"></div>
   <div id="no-runs" hidden></div><small class="retention">Last 20 runs · Cleared when Runner shuts down</small>
 </section>
@@ -156,9 +156,18 @@
     </section>
     <section id="artifacts" hidden aria-label="Run artifacts">
       <div class="bar panel-tools">
+        <div id="file-groups" class="choices" role="group" aria-label="Artifact type">
+          <button value="results" aria-pressed="true">Results</button>
+          <button value="diagnostics" aria-pressed="false">Diagnostics</button>
+        </div>
         <input id="file-search" type="search" aria-label="Filter files" placeholder="Find a file or folder">
+        <select id="file-source" aria-label="Artifact source" hidden></select>
+        <button id="get-results" class="primary">Results ZIP</button>
+        <button id="get-all">All files ZIP</button>
+      </div>
+      <div class="bar file-summary">
         <small id="size"></small>
-        <button id="get-all" class="primary">Download ZIP</button>
+        <button class="jump" id="compare-files" aria-pressed="false">Compare sizes</button>
       </div>
       <div id="files"></div>
       <small class="retention">Original files may contain sensitive data. Review before sharing.</small>
